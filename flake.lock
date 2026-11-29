@@ -174,11 +174,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795868415,
-        "narHash": "sha256-qG3JKlWn5cZXPZx5do+OgvtgmSV3+AYn3BlqTk4tjwM=",
+        "lastModified": 1795964093,
+        "narHash": "sha256-Yc3iRl+3qGWlb3R6t43tX5ifHOpm/UuG38WBO1V2+2E=",
         "owner": "nvmd",
         "repo": "nixos-raspberrypi",
-        "rev": "b3a01090ce97b2029ea2af8669fe36261ddaef51",
+        "rev": "82f80ecc62a8ada7b1e4b3f9f9de38e79b2b9523",
         "type": "github"
       },
       "original": {
