@@ -1,15 +1,15 @@
 {
   "helium": {
-    "version": "0.22.7.1",
+    "version": "0.23.1.1",
     "x86_64-linux": {
-      "hash": "sha256:1kfw0y17gifd45cigkb0mnryp4y95mxpznnqvh52740q3kzcwg3r",
+      "hash": "sha256:17apdin8gzayaq4hny30ybcibq26ssvm9izn0d2mb7dyz9n3j81c",
       "urlarch": "x86_64"
     }
   },
   "kernel": {
-    "tag": "d4dfeecf3609b52faf631d8390be8f5fe0411763",
+    "tag": "e7399099dc6a047f0d15383ce0f893a3359e6805",
     "modDirVersion": "7.3.8",
-    "srcHash": "sha256-fjca4TivW+JG/GhcfPgA5w8Fpb/6E/YYPzLpUrDCiJI=",
+    "srcHash": "sha256-TzWjLZRRXRIHxRhg8RiVceilk5lieGZmIQ2DYwNQJjk=",
     "branch": "7.3.y"
   },
   "vaultwarden": {
