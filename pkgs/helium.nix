@@ -95,7 +95,22 @@ stdenv.mkDerivation {
     runHook preInstall
 
     mkdir -p $out/bin $out/opt/helium
-    cp -r * $out/opt/helium/
+
+    # The release tarball currently unpacks flat; if upstream starts nesting
+    # everything under a single top-level directory, copy its contents up.
+    shopt -s nullglob
+    topEntries=(*)
+    if [ "''${#topEntries[@]}" -eq 1 ] && [ -d "''${topEntries[0]}" ]; then
+      cp -R "''${topEntries[0]}"/* "$out/opt/helium/"
+    else
+      cp -r * "$out/opt/helium/"
+    fi
+
+    # A changed tarball layout should fail the build, not ship a broken wrapper.
+    [ -x "$out/opt/helium/helium" ] || {
+      echo "helium: unexpected tarball layout; no executable at opt/helium/helium" >&2
+      exit 1
+    }
 
     makeWrapper $out/opt/helium/helium $out/bin/helium \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ wayland ]}"
@@ -117,6 +132,7 @@ stdenv.mkDerivation {
   meta = with lib; {
     description = "Helium browser";
     homepage = "https://github.com/imputnet/helium-linux";
+    license = licenses.gpl3;
     mainProgram = "helium";
     platforms = [
       "x86_64-linux"
