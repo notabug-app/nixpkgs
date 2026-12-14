@@ -87,6 +87,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          completions = pkgs.callPackage ./devshells/completions.nix { };
         in
         {
           default = pkgs.mkShellNoCC {
@@ -95,7 +96,19 @@
               (pkgs.callPackage ./devshells/update-helium.nix { })
               (pkgs.callPackage ./devshells/update-kernel.nix { })
               (pkgs.callPackage ./devshells/update-flake.nix { })
+              completions
             ];
+            # Load the generated bash completions for interactive shells only;
+            # non-interactive invocations (`nix develop --command ...`) skip it.
+            shellHook = ''
+              export UPDATE_COMPLETIONS_DIR="${completions}"
+              if [ -n "''${BASH_VERSION:-}" ] && [[ $- == *i* ]]; then
+                for comp_file in "$UPDATE_COMPLETIONS_DIR"/share/bash-completion/completions/*; do
+                  [ -f "$comp_file" ] || continue
+                  source "$comp_file"
+                done
+              fi
+            '';
           };
         }
       );
