@@ -73,17 +73,33 @@ let
     );
 in
 let
+  # Suffix like "7_3", derived from the minor version in modDirVersion so the
+  # attribute names track versions.json after update-kernel bumps the kernel.
+  kernelVersionTag = prev.lib.concatStringsSep "_" (
+    prev.lib.take 2 (prev.lib.splitString "." kernelVersion.modDirVersion)
+  );
+
   pkgAttrSet = prev.lib.listToAttrs (
     map (model: {
-      name = "linuxPackages_rpi${model}_7_2";
+      name = "linuxPackages_rpi${model}_${kernelVersionTag}";
       value = mkLinuxPackages model;
+    }) models
+  );
+
+  # Stable names that always point at the kernel currently pinned in
+  # versions.json, so consumers never need to know the exact release.
+  stableKernelNames = prev.lib.listToAttrs (
+    map (model: {
+      name = "linuxPackages_rpi${model}";
+      value = pkgAttrSet."linuxPackages_rpi${model}_${kernelVersionTag}";
     }) models
   );
 in
 pkgAttrSet
+// stableKernelNames
 // {
-  kernel-rpi4 = pkgAttrSet.linuxPackages_rpi4_7_2.kernel;
-  cpupower-rpi4 = pkgAttrSet.linuxPackages_rpi4_7_2.cpupower;
-  kernel-rpi5 = pkgAttrSet.linuxPackages_rpi5_7_2.kernel;
-  cpupower-rpi5 = pkgAttrSet.linuxPackages_rpi5_7_2.cpupower;
+  kernel-rpi4 = stableKernelNames.linuxPackages_rpi4.kernel;
+  cpupower-rpi4 = stableKernelNames.linuxPackages_rpi4.cpupower;
+  kernel-rpi5 = stableKernelNames.linuxPackages_rpi5.kernel;
+  cpupower-rpi5 = stableKernelNames.linuxPackages_rpi5.cpupower;
 }
