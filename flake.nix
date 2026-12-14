@@ -98,15 +98,27 @@
               (pkgs.callPackage ./devshells/update-flake.nix { })
               completions
             ];
-            # Load the generated bash completions for interactive shells only;
-            # non-interactive invocations (`nix develop --command ...`) skip it.
+            # Load the generated completions for interactive shells only;
+            # non-interactive invocations (`nix develop --command ...`) skip
+            # them. XDG_DATA_DIRS is exported unconditionally so that any
+            # shell or subprocess started under this environment (fish, via
+            # direnv activation, `nix develop --command fish`, ...) can find
+            # the vendor completions automatically.
             shellHook = ''
               export UPDATE_COMPLETIONS_DIR="${completions}"
-              if [ -n "''${BASH_VERSION:-}" ] && [[ $- == *i* ]]; then
-                for comp_file in "$UPDATE_COMPLETIONS_DIR"/share/bash-completion/completions/*; do
-                  [ -f "$comp_file" ] || continue
-                  source "$comp_file"
-                done
+              export XDG_DATA_DIRS="${completions}/share:''${XDG_DATA_DIRS:-}"
+              if [[ $- == *i* ]]; then
+                if [ -n "''${BASH_VERSION:-}" ]; then
+                  for comp_file in "$UPDATE_COMPLETIONS_DIR"/share/bash-completion/completions/*; do
+                    [ -f "$comp_file" ] || continue
+                    source "$comp_file"
+                  done
+                elif [ -n "''${FISH_VERSION:-}" ]; then
+                  for comp_file in "$UPDATE_COMPLETIONS_DIR"/share/fish/vendor_completions.d/*; do
+                    [ -f "$comp_file" ] || continue
+                    source "$comp_file"
+                  done
+                fi
               fi
             '';
           };
