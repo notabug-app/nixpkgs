@@ -1,101 +1,76 @@
 { pkgs }:
-
+let
+  common = import ./update-common.nix { inherit pkgs; };
+in
 pkgs.writeShellApplication {
   name = "update-vaultwarden";
-  runtimeInputs = with pkgs; [
-    gh
-    jq
-    nix
-    git
-    gawk
-    gnugrep
-  ];
-  text = ''
-    set -e
+  runtimeInputs = common.runtimeInputs;
+  text = common.commonBash + ''
+    show_usage() {
+      cat <<'EOF'
+    Usage: update-vaultwarden [--status|-n|--dry-run] [--no-commit] [-h]
 
-    NO_COMMIT=0
-    if [ "''${1:-}" = "--no-commit" ]; then
-        NO_COMMIT=1
+    Bumps the pinned vaultwarden release (plus its bundled web frontend from
+    bw_web_builds) in versions.json, including the cargo vendor hash.
+    --status reports whether updates are available without prefetching or
+    computing hashes.
+    EOF
+    }
+
+    parse_common_args "$@"
+    cd_repo_root
+
+    VW_TAG="$(latest_release_tag dani-garcia/vaultwarden)"
+    [ -n "$VW_TAG" ] || fail "could not resolve latest vaultwarden release tag"
+    VW_VERSION="''${VW_TAG#v}"
+
+    WEB_TAG="$(latest_release_tag dani-garcia/bw_web_builds)"
+    [ -n "$WEB_TAG" ] || fail "could not resolve latest bw_web_builds release tag"
+
+    CURRENT_VW="$(jq -r '.vaultwarden.version // empty' "$VERSIONS_JSON")"
+    CURRENT_WEB="$(jq -r '.webvault.version // empty' "$VERSIONS_JSON")"
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+      if [ "$CURRENT_VW" != "$VW_VERSION" ]; then
+        report_available_update vaultwarden "$CURRENT_VW" "$VW_VERSION"
+      fi
+      if [ "$CURRENT_WEB" != "$WEB_TAG" ]; then
+        report_available_update webvault "$CURRENT_WEB" "$WEB_TAG"
+      fi
+      if [ "$CURRENT_VW" = "$VW_VERSION" ] && [ "$CURRENT_WEB" = "$WEB_TAG" ]; then
+        echo "vaultwarden: up to date ($CURRENT_VW, web $CURRENT_WEB)"
+      fi
+      exit 0
     fi
 
-    VW_TAG=$(gh api repos/dani-garcia/vaultwarden/releases/latest --jq .tag_name)
-    VW_VERSION=''${VW_TAG#v}
-
-    WEB_TAG=$(gh api repos/dani-garcia/bw_web_builds/releases/latest --jq .tag_name)
-
-    CURRENT_VW=$(jq -r .vaultwarden.version versions.json)
-    CURRENT_WEB=$(jq -r .webvault.version versions.json)
-
-    if [ "$VW_VERSION" = "$CURRENT_VW" ] && [ "$WEB_TAG" = "$CURRENT_WEB" ]; then
-        exit 0
+    if version_is_pinned .vaultwarden.version "$VW_VERSION" \
+      && version_is_pinned .webvault.version "$WEB_TAG"; then
+      exit 0
     fi
 
-    VW_PREFETCH=$(nix store prefetch-file --json --name source --unpack "https://github.com/dani-garcia/vaultwarden/archive/refs/tags/''${VW_TAG}.tar.gz")
-    VW_HASH=$(echo "$VW_PREFETCH" | jq -r '.hash')
+    OLD_VW="$CURRENT_VW"
+    OLD_WEB="$CURRENT_WEB"
+    VW_HASH="$(prefetch_url_sri "https://github.com/dani-garcia/vaultwarden/archive/refs/tags/$VW_TAG.tar.gz" source unpack)"
+    WEB_HASH="$(prefetch_url_sri "https://github.com/dani-garcia/bw_web_builds/releases/download/$WEB_TAG/bw_web_$WEB_TAG.tar.gz" source unpack)"
+    CARGO_HASH="$(fetch_cargo_vendor_hash dani-garcia vaultwarden "$VW_TAG" "$VW_HASH")"
 
-    if [ -z "$VW_HASH" ] || [ "$VW_HASH" = "null" ]; then
-        echo "Error calculating vaultwarden hash" >&2
-        exit 1
-    fi
-
-    WEB_PREFETCH=$(nix store prefetch-file --json --name source --unpack "https://github.com/dani-garcia/bw_web_builds/releases/download/''${WEB_TAG}/bw_web_''${WEB_TAG}.tar.gz")
-    WEB_HASH=$(echo "$WEB_PREFETCH" | jq -r '.hash')
-
-    if [ -z "$WEB_HASH" ] || [ "$WEB_HASH" = "null" ]; then
-        echo "Error calculating webvault hash" >&2
-        exit 1
-    fi
-
-    CARGO_HASH=$(nix build --no-link --impure --expr "
-      let
-        pkgs = import (builtins.getFlake (toString ./.)).inputs.nixpkgs {};
-      in
-      pkgs.rustPlatform.fetchCargoVendor {
-        src = pkgs.fetchFromGitHub {
-          owner = \"dani-garcia\";
-          repo = \"vaultwarden\";
-          tag = \"$VW_TAG\";
-          hash = \"$VW_HASH\";
-        };
-        hash = \"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\";
-      }
-    " 2>&1 | grep "got:" | head -n1 | awk '{print $2}' || true)
-
-    if [ -z "$CARGO_HASH" ]; then
-        echo "Error calculating cargoHash" >&2
-        exit 1
-    fi
-
-    jq \
+    update_versions_json \
       --arg vw_ver "$VW_VERSION" \
       --arg vw_hash "$VW_HASH" \
       --arg vw_cargo "$CARGO_HASH" \
       --arg web_ver "$WEB_TAG" \
       --arg web_hash "$WEB_HASH" \
-      '.vaultwarden.version = $vw_ver | .vaultwarden.hash = $vw_hash | .vaultwarden.cargoHash = $vw_cargo | .webvault.version = $web_ver | .webvault.hash = $web_hash' \
-      versions.json > versions.json.tmp && mv versions.json.tmp versions.json
+      '.vaultwarden.version = $vw_ver | .vaultwarden.hash = $vw_hash | .vaultwarden.cargoHash = $vw_cargo | .webvault.version = $web_ver | .webvault.hash = $web_hash'
 
-    if [ "$VW_VERSION" != "$CURRENT_VW" ]; then
-        echo "vaultwarden: $VW_VERSION" >> .update-messages
-    fi
-    if [ "$WEB_TAG" != "$CURRENT_WEB" ]; then
-        echo "webvault: $WEB_TAG" >> .update-messages
-    fi
+    [ "$VW_VERSION" != "$OLD_VW" ] && record_update vaultwarden "$VW_VERSION"
+    [ "$WEB_TAG" != "$OLD_WEB" ] && record_update webvault "$WEB_TAG"
 
-    if [ "$NO_COMMIT" -eq 1 ]; then
-        exit 0
-    fi
-
-    git add versions.json
-    if ! git diff --cached --quiet; then
-        if [ "$VW_VERSION" != "$CURRENT_VW" ]; then
-            git commit -m "chore(vaultwarden): update to $VW_VERSION"
-        else
-            git commit -m "chore(webvault): update to $WEB_TAG"
-        fi
-        echo "Changes committed!"
-    else
-        echo "No changes to commit."
+    if [ "$NO_COMMIT" -eq 0 ]; then
+      if [ "$VW_VERSION" != "$OLD_VW" ]; then
+        commit_versions_bump "chore(vaultwarden): bump to $VW_VERSION"
+      else
+        commit_versions_bump "chore(webvault): bump to $WEB_TAG"
+      fi
     fi
   '';
 }

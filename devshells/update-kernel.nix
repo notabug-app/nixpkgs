@@ -1,92 +1,81 @@
 { pkgs }:
-
+let
+  common = import ./update-common.nix { inherit pkgs; };
+in
 pkgs.writeShellApplication {
   name = "update-kernel";
-  runtimeInputs = with pkgs; [
-    git
-    curl
-    jq
-  ];
-  text = ''
-    set -euo pipefail
+  runtimeInputs = common.runtimeInputs;
+  text = common.commonBash + ''
+    show_usage() {
+      cat <<'EOF'
+    Usage: update-kernel [--status|-n|--dry-run] [--no-commit] [base-version]
 
-    NO_COMMIT=0
-    if [ "''${1:-}" = "--no-commit" ]; then
-        NO_COMMIT=1
-        shift
+    Tracks the rpi-<base-version> branch of raspberrypi/linux and pins its HEAD
+    commit, kernel version, and source hash in versions.json. The base version
+    defaults to .kernel.branch in versions.json (e.g. 7.3.y).
+    --status reports whether a new branch HEAD is available without fetching
+    hashes or writing anything.
+    EOF
+    }
+
+    parse_common_args "$@"
+    cd_repo_root
+
+    if [ "''${#REST_ARGS[@]}" -gt 0 ]; then
+      update_versions_json --arg b "''${REST_ARGS[0]}" '.kernel.branch = $b'
     fi
 
-    SAVED_BRANCH=$(jq -r '.kernel.branch // empty' versions.json)
+    BASE_VERSION="$(jq -r '.kernel.branch // empty' "$VERSIONS_JSON")"
+    [ -n "$BASE_VERSION" ] || fail "no base-version argument and no .kernel.branch in versions.json"
 
-    if [ "$#" -eq 1 ]; then
-        BASE_VERSION=$1
-        jq --arg b "$BASE_VERSION" '.kernel.branch = $b' versions.json > versions.json.tmp && mv versions.json.tmp versions.json
-    elif [ -n "$SAVED_BRANCH" ]; then
-        BASE_VERSION=$SAVED_BRANCH
-    else
-        echo "Usage: update-kernel [--no-commit] [base-version]"
-        echo "Example: update-kernel 7.1.y"
-        exit 1
+    # Branch HEADs come straight from git: no API quota, no token scopes.
+    BRANCH="rpi-$BASE_VERSION"
+    COMMIT="$(git ls-remote https://github.com/raspberrypi/linux.git "refs/heads/$BRANCH" | awk '{print $1}')"
+    [ -n "$COMMIT" ] || fail "branch $BRANCH not found on raspberrypi/linux"
+    SHORT_COMMIT="''${COMMIT:0:7}"
+
+    CURRENT_COMMIT="$(jq -r '.kernel.tag // empty' "$VERSIONS_JSON")"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      if [ "$CURRENT_COMMIT" = "$COMMIT" ]; then
+        echo "kernel: up to date (rpi-$BASE_VERSION @ $SHORT_COMMIT)"
+      else
+        report_available_update kernel "$(''${CURRENT_COMMIT:0:7})" "rpi-$BASE_VERSION @ $SHORT_COMMIT"
+      fi
+      exit 0
     fi
 
-    BRANCH="rpi-''${BASE_VERSION}"
-    REPO="https://github.com/raspberrypi/linux"
-
-    COMMIT=$(git ls-remote "$REPO.git" "refs/heads/$BRANCH" | awk '{print $1}')
-    if [ -z "$COMMIT" ]; then
-        echo "Error: Branch $BRANCH not found" >&2
-        exit 1
+    if version_is_pinned .kernel.tag "$COMMIT"; then
+      exit 0
     fi
 
-    CURRENT_COMMIT=$(jq -r .kernel.tag versions.json)
-    if [ "$COMMIT" = "$CURRENT_COMMIT" ]; then
-        exit 0
-    fi
+    MAKEFILE="$(curl -fsSL "https://raw.githubusercontent.com/raspberrypi/linux/$COMMIT/Makefile")"
 
-    MAKEFILE_URL="https://raw.githubusercontent.com/raspberrypi/linux/''${COMMIT}/Makefile"
-    MAKEFILE_CONTENT=$(curl -sSL "$MAKEFILE_URL")
+    # Same field-extraction semantics as before: "<name> = <value>" -> third word.
+    parse_makefile_var() {
+      printf '%s\n' "$MAKEFILE" | grep -E "^$1 =" | awk '{print $3}'
+    }
+    KERNEL_MAJOR="$(parse_makefile_var VERSION || true)"
+    PATCHLEVEL="$(parse_makefile_var PATCHLEVEL || true)"
+    SUBLEVEL="$(parse_makefile_var SUBLEVEL || true)"
+    EXTRAVERSION="$(parse_makefile_var EXTRAVERSION || true)"
 
-    VERSION=$(echo "$MAKEFILE_CONTENT" | grep -E '^VERSION = ' | awk '{print $3}')
-    PATCHLEVEL=$(echo "$MAKEFILE_CONTENT" | grep -E '^PATCHLEVEL = ' | awk '{print $3}')
-    SUBLEVEL=$(echo "$MAKEFILE_CONTENT" | grep -E '^SUBLEVEL = ' | awk '{print $3}')
-    EXTRAVERSION=$(echo "$MAKEFILE_CONTENT" | grep -E '^EXTRAVERSION =' | awk '{print $3}' || true)
+    [ -n "$KERNEL_MAJOR" ] && [ -n "$PATCHLEVEL" ] && [ -n "$SUBLEVEL" ] \
+      || fail "could not parse kernel version from Makefile at $COMMIT"
 
-    if [ -z "$VERSION" ] || [ -z "$PATCHLEVEL" ] || [ -z "$SUBLEVEL" ]; then
-        echo "Error parsing Makefile for version" >&2
-        exit 1
-    fi
+    MOD_DIR_VERSION="$KERNEL_MAJOR.$PATCHLEVEL.$SUBLEVEL$EXTRAVERSION"
 
-    MOD_DIR_VERSION="''${VERSION}.''${PATCHLEVEL}.''${SUBLEVEL}''${EXTRAVERSION}"
+    SRC_HASH="$(prefetch_url_sri "https://github.com/raspberrypi/linux/archive/$COMMIT.tar.gz" source unpack)"
 
-    # Calculate nix hash
-    PREFETCH_JSON=$(nix store prefetch-file --json --name source --unpack "''${REPO}/archive/''${COMMIT}.tar.gz")
-    SRI_HASH=$(echo "$PREFETCH_JSON" | jq -r '.hash')
-
-    if [ -z "$SRI_HASH" ] || [ "$SRI_HASH" = "null" ]; then
-        echo "Error getting hash." >&2
-        exit 1
-    fi
-
-    jq \
+    update_versions_json \
       --arg tag "$COMMIT" \
       --arg mdv "$MOD_DIR_VERSION" \
-      --arg sh "$SRI_HASH" \
-      '.kernel.tag = $tag | .kernel.modDirVersion = $mdv | .kernel.srcHash = $sh' \
-      versions.json > versions.json.tmp && mv versions.json.tmp versions.json
+      --arg sh "$SRC_HASH" \
+      '.kernel.tag = $tag | .kernel.modDirVersion = $mdv | .kernel.srcHash = $sh'
 
-    SHORT_COMMIT="''${COMMIT:0:7}"
-    echo "kernel: $MOD_DIR_VERSION ($SHORT_COMMIT)" >> .update-messages
+    record_update kernel "$MOD_DIR_VERSION ($SHORT_COMMIT)"
 
-    if [ "$NO_COMMIT" -eq 1 ]; then
-        exit 0
-    fi
-
-    git add versions.json
-    if ! git diff --cached --quiet; then
-        git commit -m "chore(kernel): update to $MOD_DIR_VERSION ($SHORT_COMMIT)"
-        echo "Changes committed!"
-    else
-        echo "No changes to commit."
+    if [ "$NO_COMMIT" -eq 0 ]; then
+      commit_versions_bump "chore(kernel): bump to $MOD_DIR_VERSION ($SHORT_COMMIT)"
     fi
   '';
 }
