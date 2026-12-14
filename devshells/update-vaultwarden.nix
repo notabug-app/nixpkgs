@@ -54,6 +54,8 @@ pkgs.writeShellApplication {
     WEB_HASH="$(prefetch_url_sri "https://github.com/dani-garcia/bw_web_builds/releases/download/$WEB_TAG/bw_web_$WEB_TAG.tar.gz" source unpack)"
     CARGO_HASH="$(fetch_cargo_vendor_hash dani-garcia vaultwarden "$VW_TAG" "$VW_HASH")"
 
+    # SC2016: the filter variables are jq --args, literal inside single quotes.
+    # shellcheck disable=SC2016
     update_versions_json \
       --arg vw_ver "$VW_VERSION" \
       --arg vw_hash "$VW_HASH" \

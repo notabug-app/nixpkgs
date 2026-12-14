@@ -95,9 +95,16 @@ pkgs.writeShellApplication {
 
       trap 'rm -f "$scratch"' EXIT
 
+      # `nix flake update` writes only to the scratch file here; a failure
+      # means some input is unreachable. In real runs that must be fatal, but
+      # in --status it should not hide the remaining checks: warn and carry on.
       if ! nix flake update --accept-flake-config \
         --output-lock-file "$scratch"; then
         rm -f "$scratch"
+        if [ "$DRY_RUN" -eq 1 ]; then
+          echo "warning: could not refresh flake inputs; skipping the flake check" >&2
+          return 0
+        fi
         fail "nix flake update failed (see errors above)"
       fi
 
@@ -154,7 +161,9 @@ pkgs.writeShellApplication {
         ORIGINAL_BRANCH="$(git branch --show-current 2>/dev/null || true)"
 
         echo "Fetching origin..."
-        git fetch origin staging main
+        # --quiet keeps git from printing per-ref fetch noise; real progress
+        # still goes to the terminal via our own echo lines above.
+        git fetch --quiet origin staging main
 
         if [ "$ORIGINAL_BRANCH" != "staging" ]; then
           echo "Switching to staging branch..."
@@ -165,10 +174,10 @@ pkgs.writeShellApplication {
           fi
         fi
 
-        git pull --ff-only origin staging
+        git pull --ff-only --quiet origin staging
         if ! git merge-base --is-ancestor origin/main staging; then
           echo "Merging origin/main into staging..."
-          git merge --no-edit origin/main
+          git merge --no-edit --quiet origin/main
         fi
       fi
     fi

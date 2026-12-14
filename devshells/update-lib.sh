@@ -90,7 +90,7 @@ fetch_cargo_vendor_hash() { # <owner> <repo> <tag> <src-sri-hash>
   local owner="$1" repo="$2" tag="$3" src_hash="$4"
   local placeholder="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
-  local report got hash
+  local report got
   report="$(nix build --no-link --impure --expr "
     let
       pkgs = import (builtins.getFlake \"path:$REPO_ROOT\") { };

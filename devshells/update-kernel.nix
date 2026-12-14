@@ -22,6 +22,8 @@ pkgs.writeShellApplication {
     cd_repo_root
 
     if [ "''${#REST_ARGS[@]}" -gt 0 ]; then
+      # SC2016: $b is a jq --arg variable, literal inside the single quotes.
+      # shellcheck disable=SC2016
       update_versions_json --arg b "''${REST_ARGS[0]}" '.kernel.branch = $b'
     fi
 
@@ -66,6 +68,8 @@ pkgs.writeShellApplication {
 
     SRC_HASH="$(prefetch_url_sri "https://github.com/raspberrypi/linux/archive/$COMMIT.tar.gz" source unpack)"
 
+    # SC2016: the filter variables are jq --args, literal inside single quotes.
+    # shellcheck disable=SC2016
     update_versions_json \
       --arg tag "$COMMIT" \
       --arg mdv "$MOD_DIR_VERSION" \

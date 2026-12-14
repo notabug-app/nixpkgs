@@ -40,6 +40,8 @@ pkgs.writeShellApplication {
 
     HASH="$(prefetch_url_sri "https://github.com/imputnet/helium-linux/releases/download/$VERSION/helium-$VERSION-x86_64_linux.tar.xz")"
 
+    # SC2016: the filter variables are jq --args, literal inside single quotes.
+    # shellcheck disable=SC2016
     update_versions_json \
       --arg v "$VERSION" \
       --arg hx "$HASH" \
