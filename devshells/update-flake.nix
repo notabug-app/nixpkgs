@@ -4,6 +4,8 @@ pkgs.writeShellApplication {
   name = "update-flake";
   runtimeInputs = with pkgs; [
     git
+        gnugrep
+        gawk
     nix
   ];
   text = ''
@@ -43,7 +45,8 @@ pkgs.writeShellApplication {
 
         rm -f .update-messages
         echo "Updating flake inputs..."
-        nix flake update --accept-flake-config 2>&1 | grep -oP "(?<=(Updated|Added) input ').*(?=':)" | awk '{print "flake: "$1}' >> .update-messages || true
+        # POSIX ERE instead of GNU lookbehind, so parsing works with plain grep.
+        nix flake update --accept-flake-config 2>&1 | grep -oE "(Updated|Added) input '[^']*'" | gawk '{print "flake: " substr($3, 2, length($3) - 2)}' >> .update-messages || true
 
         echo "Checking for kernel updates..."
         update-kernel --no-commit
