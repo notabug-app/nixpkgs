@@ -155,12 +155,14 @@
             ];
 
             nixpkgs.overlays = [
-              customOverlay
               nixos-raspberrypi.overlays.bootloader
               nixos-raspberrypi.overlays.vendor-kernel
               nixos-raspberrypi.overlays.vendor-firmware
               nixos-raspberrypi.overlays.kernel-and-firmware
               nixos-raspberrypi.overlays.vendor-pkgs
+              # Applied last so custom definitions win any overlap with the
+              # upstream Raspberry Pi overlays.
+              customOverlay
             ];
 
             boot.kernelPackages = lib.mkMerge [
