@@ -33,7 +33,9 @@ jobs:
       - name: Run Update Script
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: nix develop --accept-flake-config -c 'update-flake --all'
+        # On this Nix release a single quoted `-c` string is exec'd verbatim,
+        # so the command and its flags must be passed as separate arguments.
+        run: nix develop --accept-flake-config -c update-flake --all
       - name: Read PR Message
         id: pr_msg
         run: |
