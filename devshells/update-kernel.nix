@@ -41,7 +41,7 @@ pkgs.writeShellApplication {
       if [ "$CURRENT_COMMIT" = "$COMMIT" ]; then
         echo "kernel: up to date (rpi-$BASE_VERSION @ $SHORT_COMMIT)"
       else
-        report_available_update kernel "$(''${CURRENT_COMMIT:0:7})" "rpi-$BASE_VERSION @ $SHORT_COMMIT"
+        report_available_update kernel "''${CURRENT_COMMIT:0:7}" "rpi-$BASE_VERSION @ $SHORT_COMMIT"
       fi
       exit 0
     fi
