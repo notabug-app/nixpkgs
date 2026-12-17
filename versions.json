@@ -1,8 +1,8 @@
 {
   "helium": {
-    "version": "0.23.1.1",
+    "version": "0.23.3.1",
     "x86_64-linux": {
-      "hash": "sha256:17apdin8gzayaq4hny30ybcibq26ssvm9izn0d2mb7dyz9n3j81c",
+      "hash": "sha256-5mQ6FRkuT1RaXUVuHw4eP/dw+DWGSoMYbkTNUmvtQmM=",
       "urlarch": "x86_64"
     }
   },
