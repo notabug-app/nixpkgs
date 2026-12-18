@@ -7,9 +7,9 @@
     }
   },
   "kernel": {
-    "tag": "1328f893025bb52125eb781b429c4e96fb8bc594",
+    "tag": "526d55fb9440dd55a74c25aac4d876aad3ffef63",
     "modDirVersion": "7.3.9",
-    "srcHash": "sha256-tLzoVWxHzTDgcvO+7b34SoEmpfMNgzvk3S1tykRrBGk=",
+    "srcHash": "sha256-r3PfdfaqWVizejZvoKv4ethNR/LSLgJ7QLVsqRDquKE=",
     "branch": "7.3.y"
   },
   "vaultwarden": {
