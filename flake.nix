@@ -131,11 +131,12 @@
           pkgs = self.legacyPackages.${system};
         in
         {
-          inherit (pkgs) rustdoc-text firn;
+          inherit (pkgs) firn;
         }
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           inherit (pkgs)
             helium
+            rustingstrata
             ;
         }
         // pkgs.lib.optionalAttrs (system == "aarch64-linux") {
