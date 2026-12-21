@@ -48,6 +48,15 @@ prev.lib.optionalAttrs (sys == "aarch64-linux") {
         cargoCheckFeatures = [
           "sqlite_system"
         ];
+        # vaultwarden 1.38.0 bumped reqwest to 0.13 (rustls-native-certs), whose
+        # Client::new() loads system CA certificates via openssl-probe. The Nix
+        # sandbox has no system trust store, so the sso_client tests panic with
+        # "No CA certificates were loaded from the system". openssl-probe
+        # honors SSL_CERT_FILE/SSL_CERT_DIR; point them at cacert for the check
+        # phase (and any runtime that needs the system store).
+        checkInputs = [ final.cacert ];
+        env.SSL_CERT_FILE = "${final.cacert}/etc/ssl/certs/ca-certificates.crt";
+        env.SSL_CERT_DIR = "${final.cacert}/etc/ssl/certs";
         passthru = (previousAttrs.passthru or { }) // {
           webvault = final.vaultwarden-vault;
         };
