@@ -18,7 +18,7 @@ prev.lib.optionalAttrs (sys == "aarch64-linux") {
     let
       vw = versions.vaultwarden;
     in
-    (prev.vaultwarden.override { dbBackend = "postgresql"; }).overrideAttrs (
+    (prev.vaultwarden.override { dbBackend = "sqlite_system"; }).overrideAttrs (
       finalAttrs: previousAttrs: {
         version = vw.version;
         src = final.fetchFromGitHub {
@@ -31,19 +31,21 @@ prev.lib.optionalAttrs (sys == "aarch64-linux") {
           inherit (finalAttrs) src;
           hash = vw.cargoHash;
         };
+        # vaultwarden 1.38.0 pulls in aws-lc-sys >= 0.42, whose build script
+        # honors AWS_LC_SYS_USE_SYSTEM=1 (exported by the nixpkgs cargo setup
+        # hook) and then requires a system-installed AWS-LC. Provide it via
+        # buildInputs, matching upstream nixpkgs.
         buildInputs = final.lib.unique (
           previousAttrs.buildInputs
           ++ [
+            final.aws-lc
             final.sqlite
-            final.libpq
           ]
         );
         cargoBuildFeatures = [
-          "postgresql"
           "sqlite_system"
         ];
         cargoCheckFeatures = [
-          "postgresql"
           "sqlite_system"
         ];
         passthru = (previousAttrs.passthru or { }) // {
