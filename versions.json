@@ -13,12 +13,12 @@
     "branch": "7.3.y"
   },
   "vaultwarden": {
-    "version": "1.37.5",
-    "hash": "sha256-7r4vTThc98coMIOxPA61X/A8pLiAfPVJxJlWQY8yELw=",
-    "cargoHash": "sha256-onyxPAt3bVsF9Zj0Z+rnXoUA0NQLabYxxGqzhnVHz/E="
+    "version": "1.38.0",
+    "hash": "sha256-zjAPuUouwPKx/EhV90UmYSUEaGHbk0I2NS43PqWOqEY=",
+    "cargoHash": "sha256-Rb3S3BsrcKqHijFr/aYTcpzMRPnqFgCdbO8Df/Czzys="
   },
   "webvault": {
-    "version": "v2026.10.1",
-    "hash": "sha256-02Zo+Ih5HzFQENUV1URGg2OlLkhMOMpnOPPjj/xvjI0="
+    "version": "v2026.11.5",
+    "hash": "sha256-jYSqdCYrl0nkPbbtEWbpjTgCEjDBO8he8op25xTr0s0="
   }
 }
