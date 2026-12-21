@@ -31,12 +31,13 @@ let
     update-kernel = commonFlags;
     update-vaultwarden = commonFlags;
     update-helium = commonFlags;
+    update-rustingstrata = commonFlags;
     update-flake = commonFlags ++ extraFlags;
   };
 
   # Only update-flake takes package names as positional arguments. Keep this
   # list in sync with the package dispatch in devshells/update-lib.sh.
-  packages = [ "flake" "kernel" "vaultwarden" "helium" ];
+  packages = [ "flake" "kernel" "vaultwarden" "helium" "rustingstrata" ];
   positionalCommands = [ "update-flake" ];
 
   takesPositional = cmd: builtins.elem cmd positionalCommands;

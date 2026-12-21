@@ -36,7 +36,7 @@ __CMD_FUNCNAME__() {
   # Only update-flake takes repeatable package names as positional arguments;
   # for the other scripts __OFFERS_PACKAGES__ is set to "false".
   if [ "__OFFERS_PACKAGES__" = true ]; then
-    COMPREPLY=($(compgen -W "flake kernel vaultwarden helium" -- "$cur"))
+    COMPREPLY=($(compgen -W "flake kernel vaultwarden helium rustingstrata" -- "$cur"))
   else
     COMPREPLY=()
   fi

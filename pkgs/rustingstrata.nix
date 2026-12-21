@@ -4,15 +4,16 @@
   fetchurl,
   makeWrapper,
   cudaPackages,
-}:
+  versions,
+}: 
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "rustingstrata";
-  version = "1.8.6";
+  version = versions.rustingstrata.version;
 
   src = fetchurl {
     url = "https://github.com/RustingStudio/RustingStrata/releases/download/v${finalAttrs.version}/rustingstrata-linux-x86_64";
-    hash = "sha256-zsLJeeW+/T8T0zLuDQRN/Qqa+4K4mjOIp2+dhmDWG5Q=";
+    hash = versions.rustingstrata.hash;
   };
 
   nativeBuildInputs = [ makeWrapper ];

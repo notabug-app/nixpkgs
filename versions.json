@@ -12,6 +12,10 @@
     "srcHash": "sha256-r3PfdfaqWVizejZvoKv4ethNR/LSLgJ7QLVsqRDquKE=",
     "branch": "7.3.y"
   },
+  "rustingstrata": {
+    "version": "1.8.6",
+    "hash": "sha256-zsLJeeW+/T8T0zLuDQRN/Qqa+4K4mjOIp2+dhmDWG5Q="
+  },
   "vaultwarden": {
     "version": "1.38.0",
     "hash": "sha256-zjAPuUouwPKx/EhV90UmYSUEaGHbk0I2NS43PqWOqEY=",

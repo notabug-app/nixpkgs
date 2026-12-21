@@ -27,6 +27,7 @@ pkgs.writeShellApplication {
       kernel                 raspberrypi/linux rpi-* branch HEAD
       vaultwarden            vaultwarden release + bw_web_builds bundle
       helium                 imputnet/helium-linux release (x86_64-linux)
+      rustingstrata          RustingStudio/RustingStrata release (x86_64-linux)
 
     Examples:
       update-flake --all --status      # see what would change
@@ -35,7 +36,7 @@ pkgs.writeShellApplication {
     EOF
     }
 
-    ALL_TARGETS=(flake kernel vaultwarden helium)
+    ALL_TARGETS=(flake kernel vaultwarden helium rustingstrata)
     RAW_TARGETS=()   # user-supplied selections; "ALL" is the --all marker
 
     # Everything here is parsed locally so unknown words land in RAW_TARGETS
@@ -69,7 +70,7 @@ pkgs.writeShellApplication {
         for t in "''${ALL_TARGETS[@]}"; do
           [ "$r" = "$t" ] && { valid=1; break; }
         done
-        [ "$valid" -eq 1 ] || fail "unknown package '$r' (expected one of: flake kernel vaultwarden helium)"
+        [ "$valid" -eq 1 ] || fail "unknown package '$r' (expected one of: flake kernel vaultwarden helium rustingstrata)"
         SELECTED["$r"]=1
       done
 
@@ -146,7 +147,7 @@ pkgs.writeShellApplication {
     cd_repo_root
     resolve_targets
     [ "''${#TARGETS[@]}" -gt 0 ] \
-      || fail "nothing selected; pass --all or some of: flake kernel vaultwarden helium"
+      || fail "nothing selected; pass --all or some of: flake kernel vaultwarden helium rustingstrata"
 
     if [ "$DRY_RUN" -eq 1 ]; then
       echo "Status check: reporting available updates, changing nothing."
@@ -190,7 +191,7 @@ pkgs.writeShellApplication {
           echo "Checking for flake input updates..."
           update_flake_inputs
           ;;
-        kernel|vaultwarden|helium)
+        kernel|vaultwarden|helium|rustingstrata)
           echo "Checking for $target updates..."
           if [ "$DRY_RUN" -eq 1 ]; then
             "update-$target" --status

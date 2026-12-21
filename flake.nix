@@ -94,6 +94,7 @@
             packages = [
               (pkgs.callPackage ./devshells/update-vaultwarden.nix { })
               (pkgs.callPackage ./devshells/update-helium.nix { })
+              (pkgs.callPackage ./devshells/update-rustingstrata.nix { })
               (pkgs.callPackage ./devshells/update-kernel.nix { })
               (pkgs.callPackage ./devshells/update-flake.nix { })
               completions
