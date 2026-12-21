@@ -91,9 +91,12 @@ fetch_cargo_vendor_hash() { # <owner> <repo> <tag> <src-sri-hash>
   local placeholder="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
   local report got
+  # Import the flake's pinned nixpkgs input, NOT the repo flake itself: this
+  # repo is flake-only (no default.nix), so `import (builtins.getFlake ...)`
+  # coerces the flake to its source path and fails looking for default.nix.
   report="$(nix build --no-link --impure --expr "
     let
-      pkgs = import (builtins.getFlake \"path:$REPO_ROOT\") { };
+      pkgs = import (builtins.getFlake \"path:$REPO_ROOT\").inputs.nixpkgs { };
     in pkgs.rustPlatform.fetchCargoVendor {
       src = pkgs.fetchFromGitHub {
         owner = \"$owner\";
@@ -105,9 +108,16 @@ fetch_cargo_vendor_hash() { # <owner> <repo> <tag> <src-sri-hash>
     }
   " 2>&1)" || true
 
-  got="$(printf '%s\n' "$report" | grep -E 'got: sha256-[A-Za-z0-9+/=]+' | head -n1 | awk '{print $2}')"
-  [ -n "$got" ] && [ "$got" != "$placeholder" ] \
-    || fail "could not parse cargoHash from mismatch report"
+  # nix right-aligns the "got:" column, so the hash is separated by
+  # variable whitespace (e.g. "got:    sha256-..."). Match on the label and
+  # pull the first sha256 token from the matched line; sed exits 0 even on no
+  # match, so this stays safe under pipefail/set -e.
+  got="$(printf '%s\n' "$report" | sed -nE 's/.*got:[[:space:]]+(sha256-[A-Za-z0-9+\/=]+).*/\1/p' | head -n1)"
+  if [ -z "$got" ] || [ "$got" = "$placeholder" ]; then
+    # Surface the underlying nix error instead of swallowing it.
+    printf '%s\n' "$report" | tail -n 20 >&2
+    fail "could not parse cargoHash from mismatch report"
+  fi
   echo "$got"
 }
 
