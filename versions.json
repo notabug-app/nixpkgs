@@ -7,14 +7,14 @@
     }
   },
   "kernel": {
-    "tag": "526d55fb9440dd55a74c25aac4d876aad3ffef63",
-    "modDirVersion": "7.3.9",
-    "srcHash": "sha256-r3PfdfaqWVizejZvoKv4ethNR/LSLgJ7QLVsqRDquKE=",
+    "tag": "b68af3acd8894101cbe9da72a6c22402bd7b5fb9",
+    "modDirVersion": "7.3.10",
+    "srcHash": "sha256-dxhFS0+OAlcj+J6n+bQlOLLX4T6pTuq9EkiDRwZ4yXg=",
     "branch": "7.3.y"
   },
   "rustingstrata": {
-    "version": "1.8.7",
-    "hash": "sha256-un0wZywaR0OUhOUDVF3ZRrOHVds/qcKiS412Eh3bz4c="
+    "version": "1.8.8",
+    "hash": "sha256-KevtoqwjwSLD28lkjF7P2PzN9ZUGZGBxJPTQ6IeL45E="
   },
   "vaultwarden": {
     "version": "1.38.0",
