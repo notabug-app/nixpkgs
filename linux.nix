@@ -37,6 +37,12 @@ let
             NFC = mkForce no;
             CAN = mkForce no;
 
+            # Wireless. mkDefault rather than mkForce: this strips wifi (the Pi
+            # 5's onboard BCM43455 included) by default, but a consumer can
+            # re-enable it with a plain value, e.g. a boot.kernelPatches entry
+            # carrying structuredExtraConfig = { CFG80211 = lib.kernel.yes; }.
+            CFG80211 = mkDefault no;
+
             # Server Optimizations
             PREEMPT_NONE = mkForce yes;
             HZ_250 = mkForce yes;
