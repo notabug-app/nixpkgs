@@ -6,13 +6,14 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # One job per model: the kernel is the long pole, so the two models stay
+      # on separate runners and build concurrently.
       matrix:
-        package:
-          - kernel-rpi4
-          - cpupower-rpi4
-          - kernel-rpi5
-          - cpupower-rpi5
+        model:
+          - "4"
+          - "5"
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     steps:
       - name: Generate GitHub App Token
         id: app-token
@@ -36,10 +37,17 @@ jobs:
           name: notabug
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
           skipPush: true
-      - name: Build package
+      - name: Build kernel and cpupower
         run: |
-          outputs=$(nix eval --accept-flake-config --raw ".#packages.aarch64-linux.${{ matrix.package }}" --apply 'p: builtins.concatStringsSep "," (builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]))')
-          nix build --accept-flake-config --no-link -L --json ".#packages.aarch64-linux.${{ matrix.package }}^$outputs" > built.json
+          outputs=$(nix eval --accept-flake-config --raw ".#packages.aarch64-linux.kernel-rpi${{ matrix.model }}" --apply 'p: builtins.concatStringsSep "," (builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]))')
+          targets=(".#packages.aarch64-linux.kernel-rpi${{ matrix.model }}^$outputs")
+          # cpupower-rpi4 and cpupower-rpi5 are the same derivation: it builds
+          # from the kernel source, not the built kernel, and is model
+          # independent. Building it once in the rpi4 job is enough.
+          if [ "${{ matrix.model }}" = "4" ]; then
+            targets+=(".#packages.aarch64-linux.cpupower-rpi4")
+          fi
+          nix build --accept-flake-config --no-link -L --json "${targets[@]}" > built.json
           jq empty built.json
       - name: Push deployment outputs to Cachix
         env:
