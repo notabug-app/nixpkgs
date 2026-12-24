@@ -173,6 +173,15 @@
             config,
             ...
           }:
+          let
+            # variant has no default and is mandatory: leaving it unset fails
+            # in nixos-raspberrypi's own bootloader option. The assertion
+            # catches the cases that do evaluate, e.g. a Pi 3 variant.
+            supportedVariants = [
+              "4"
+              "5"
+            ];
+          in
           {
             imports = [
               nixos-raspberrypi.nixosModules.default
@@ -193,33 +202,24 @@
             ];
 
             boot.kernelPackages = lib.mkMerge [
-              (lib.mkIf (config.boot.loader.raspberry-pi.variant == "4") (
-                lib.mkForce pkgs.linuxPackages_rpi4
-              ))
-              (lib.mkIf (config.boot.loader.raspberry-pi.variant == "5") (
-                lib.mkForce pkgs.linuxPackages_rpi5
-              ))
+              (lib.mkIf (config.boot.loader.raspberry-pi.variant == "4") (lib.mkForce pkgs.linuxPackages_rpi4))
+              (lib.mkIf (config.boot.loader.raspberry-pi.variant == "5") (lib.mkForce pkgs.linuxPackages_rpi5))
             ];
 
             assertions = [
               {
-                assertion = builtins.elem config.boot.loader.raspberry-pi.variant [
-                  "4"
-                  "5"
-                ];
-                message = "This custom flake only keeps Pi 4 and Pi 5 enabled.";
+                assertion = builtins.elem config.boot.loader.raspberry-pi.variant supportedVariants;
+                message = "Set boot.loader.raspberry-pi.variant to one of ${lib.concatStringsSep " or " supportedVariants} (Pi 4 or Pi 5); this flake only ships kernels for those.";
               }
             ];
           };
 
+        # cf and void are Raspberry Pi only; their packages are not built for
+        # x86_64, so this module imports firn alone.
         x86_64-linux =
           { ... }:
           {
-            imports = [
-              inputs.cf.nixosModules.default
-              inputs.void.nixosModules.default
-              inputs.firn.nixosModules.default
-            ];
+            imports = [ inputs.firn.nixosModules.default ];
             nixpkgs.overlays = [ customOverlay ];
           };
       };
