@@ -12,6 +12,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Generate GitHub App Token
         id: app-token
@@ -60,8 +61,16 @@ jobs:
           delete-branch: true
           sign-commits: true
       - name: Auto-Merge Pull Request
-        if: steps.cpr.outputs.pull-request-operation == 'created'
+        # `updated` matters too: when a bump PR is still open from an earlier
+        # day, create-pull-request updates it instead of creating a new one, and
+        # gating on `created` would leave that PR without auto-merge.
+        if: steps.cpr.outputs.pull-request-number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ steps.cpr.outputs.pull-request-number }}
         run: |
-          gh pr merge "${{ steps.cpr.outputs.pull-request-number }}" --squash --auto --delete-branch || gh pr merge "${{ steps.cpr.outputs.pull-request-number }}" --squash --delete-branch
+          # --auto waits for the build workflow's checks on this PR. The
+          # previous `|| gh pr merge` fallback merged immediately whenever
+          # --auto failed (no branch protection, no checks), which skipped CI
+          # entirely; failing loudly here is the point.
+          gh pr merge "$PR" --squash --auto --delete-branch
