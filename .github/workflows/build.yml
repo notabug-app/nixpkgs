@@ -8,6 +8,17 @@ on:
       - 'flake.lock'
       - 'versions.json'
       - '.github/workflows/**'
+  # The daily bump PR needs checks to wait on: update.yml enables auto-merge,
+  # which merges as soon as these complete (or immediately when there are
+  # none, which is what a push-only trigger leaves the PR with).
+  pull_request:
+    branches:
+      - staging
+    paths:
+      - '**.nix'
+      - 'flake.lock'
+      - 'versions.json'
+      - '.github/workflows/**'
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -55,9 +66,9 @@ jobs:
     needs: evaluate
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix: ${{ fromJSON(needs.evaluate.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     permissions:
       id-token: write
       contents: read
@@ -95,10 +106,23 @@ jobs:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           PACKAGES_JSON: ${{ toJson(matrix.packages) }}
         run: |
+          # One eval per package: outputs, store paths and cargoArtifacts come
+          # from a single JSON result. The previous version ran four separate
+          # `nix eval` per package, each re-evaluating the whole flake.
+          targets=()
           for pkg in $(echo "$PACKAGES_JSON" | jq -r '.[]'); do
-            echo "::group::Evaluating $pkg (${{ matrix.arch }})"
-            outputs=$(nix eval --accept-flake-config --raw ".#packages.${{ matrix.arch }}.$pkg" --apply 'p: builtins.concatStringsSep "," (builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]))')
-            paths=$(nix eval --accept-flake-config --json ".#packages.${{ matrix.arch }}.$pkg" --apply 'p: map (o: p.${o}.outPath or "") (builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]))' | jq -r '.[]')
+            echo "::group::$pkg (${{ matrix.arch }})"
+            info=$(nix eval --accept-flake-config --json ".#packages.${{ matrix.arch }}.$pkg" --apply 'p:
+              let
+                outs = builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]);
+                cargo = p.cargoArtifacts or (p.passthru.cargoArtifacts or null);
+              in {
+                outs = outs;
+                paths = map (o: p.${o}.outPath) outs;
+                cargo = if cargo != null then cargo.outPath else null;
+              }')
+            outputs=$(echo "$info" | jq -r '.outs | join(",")')
+            paths=$(echo "$info" | jq -r '.paths[]')
 
             cached=true
             if [ -z "$paths" ]; then
@@ -106,62 +130,95 @@ jobs:
             else
               for p in $paths; do
                 h=$(basename "$p" | cut -d'-' -f1)
-                if [ -n "$h" ]; then
-                  status=$(curl -s -o /dev/null -w "%{http_code}" -I "https://notabug.cachix.org/${h}.narinfo")
-                  if [ "$status" != "200" ]; then
-                    cached=false
-                    break
-                  fi
+                status=$(curl -s -o /dev/null -w "%{http_code}" -I "https://notabug.cachix.org/${h}.narinfo")
+                if [ "$status" != "200" ]; then
+                  cached=false
+                  break
                 fi
               done
             fi
 
             if [ "$cached" = "true" ]; then
-              echo "Package $pkg is already cached in Cachix, skipping build."
+              echo "$pkg is already cached in Cachix, skipping build."
               echo "::endgroup::"
               continue
             fi
 
-            echo "Package $pkg uncached in Cachix. Starting build..."
-            has_artifacts=$(nix eval --accept-flake-config --raw ".#packages.${{ matrix.arch }}.$pkg" --apply 'p: if (p.cargoArtifacts or (p.passthru.cargoArtifacts or null)) != null then "yes" else "no"' 2>/dev/null || echo "no")
-            artifact_path=""
-            if [ "$has_artifacts" = "yes" ]; then
-              echo "Pre-building cargoArtifacts for $pkg..."
-              artifact_path=$(nix eval --accept-flake-config --raw ".#packages.${{ matrix.arch }}.$pkg" --apply 'p: (p.cargoArtifacts or p.passthru.cargoArtifacts).outPath' 2>/dev/null || echo "")
-              nix build --accept-flake-config --no-link -L ".#packages.${{ matrix.arch }}.$pkg.cargoArtifacts"
+            echo "$pkg is uncached in Cachix; queueing build of $outputs."
+            targets+=(".#packages.${{ matrix.arch }}.$pkg^$outputs")
+            # cargoArtifacts is a build target too, so it lands in built.json and
+            # gets pushed with the rest instead of needing its own build and eval.
+            if [ -n "$(echo "$info" | jq -r '.cargo // empty')" ]; then
+              targets+=(".#packages.${{ matrix.arch }}.$pkg.cargoArtifacts")
             fi
-
-            echo "Building $pkg outputs ($outputs)..."
-            rm -f built.json
-            nix build --accept-flake-config --no-link -L --json ".#packages.${{ matrix.arch }}.$pkg^$outputs" > built.json
-            jq empty built.json
-
-            built_paths=$(jq -r '.[].outputs | to_entries[] | select(.key | test("^(dev|doc|man|info|debug|installedTests)$") | not) | .value' built.json)
-            if [ -z "$built_paths" ]; then
-              echo "::error::No deployment outputs found in built.json for $pkg"
-              exit 1
-            fi
-
-            if [ -n "$artifact_path" ]; then
-              built_paths=$(printf "%s\n%s" "$built_paths" "$artifact_path")
-            fi
-
-            echo "Store paths to push for $pkg:"
-            echo "$built_paths"
-            for i in {1..3}; do
-              if echo "$built_paths" | cachix push notabug; then
-                break
-              fi
-              if [ "$i" -eq 3 ]; then
-                echo "::error::Failed to push $pkg to Cachix after 3 attempts"
-                exit 1
-              fi
-              echo "Cachix push failed, retrying in 10s (attempt $i/3)..."
-              sleep 10
-            done
             echo "::endgroup::"
           done
+
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "Every package is already cached in Cachix; nothing to build."
+            exit 0
+          fi
+
+          # One build invocation: Nix evaluates once and builds the queued
+          # packages concurrently rather than one serial build per package.
+          echo "Building ${#targets[@]} targets..."
+          rm -f built.json
+          nix build --accept-flake-config --no-link -L --json "${targets[@]}" > built.json
+          jq empty built.json
+
+          built_paths=$(jq -r '.[].outputs | to_entries[] | select(.key | test("^(dev|doc|man|info|debug|installedTests)$") | not) | .value' built.json)
+          if [ -z "$built_paths" ]; then
+            echo "::error::No deployment outputs found in built.json"
+            exit 1
+          fi
+
+          echo "Store paths to push:"
+          echo "$built_paths"
+          for i in {1..3}; do
+            if echo "$built_paths" | cachix push notabug; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::Failed to push to Cachix after 3 attempts"
+              exit 1
+            fi
+            echo "Cachix push failed, retrying in 10s (attempt $i/3)..."
+            sleep 10
+          done
+  # The kernel matrix is four arm builds; most pushes (and the daily update PR,
+  # unless a kernel pin moved) do not touch anything the kernels are built from.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      kernel: ${{ steps.filter.outputs.kernel }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Detect kernel-related changes
+        id: filter
+        run: |
+          case "${{ github.event_name }}" in
+            push) base="${{ github.event.before }}" ;;
+            pull_request) base="${{ github.event.pull_request.base.sha }}" ;;
+            *) base="" ;;
+          esac
+          # No usable base (first push, manual dispatch): build the kernels.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "kernel=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$base" "${{ github.sha }}" | grep -qE '^(versions\.json|flake\.lock|flake\.nix|linux\.nix|pkgs/)'; then
+            echo "kernel=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "kernel=false" >> "$GITHUB_OUTPUT"
+          fi
   kernel:
+    needs: changes
+    if: needs.changes.outputs.kernel == 'true'
     uses: ./.github/workflows/kernel.yml
     secrets: inherit
   promote:
