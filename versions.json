@@ -13,8 +13,8 @@
     "branch": "7.4.y"
   },
   "rustingstrata": {
-    "version": "1.8.9",
-    "hash": "sha256-Azs3VH6KxrWjbD/YMwN5fMWtjRtWoNLfl/uXCE4L3p4="
+    "version": "1.9.0",
+    "hash": "sha256-bB47OCQHXW6F8F4JyzPlLLakBLBOlQ1hm59FhumZ5u4="
   },
   "vaultwarden": {
     "version": "1.38.0",
