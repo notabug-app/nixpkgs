@@ -69,8 +69,26 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR: ${{ steps.cpr.outputs.pull-request-number }}
         run: |
-          # --auto waits for the build workflow's checks on this PR. The
-          # previous `|| gh pr merge` fallback merged immediately whenever
-          # --auto failed (no branch protection, no checks), which skipped CI
-          # entirely; failing loudly here is the point.
-          gh pr merge "$PR" --squash --auto --delete-branch
+          # --auto only applies while the PR is blocked: GitHub rejects
+          # enablePullRequestAutoMerge with "Pull request is in clean status"
+          # once the PR is mergeable, and staging has no branch protection, so a
+          # bump PR is clean immediately. Blocked PRs get auto-merge (it waits
+          # for the required checks); a clean one waits for Build Nix Packages
+          # to register its checks and pass, then merges directly. A PR touching
+          # no build path registers no checks at all and merges once the window
+          # below expires.
+          state=$(gh pr view "$PR" --json mergeStateStatus --jq .mergeStateStatus)
+          if [ "$state" != "CLEAN" ] && [ "$state" != "HASHED" ]; then
+            gh pr merge "$PR" --squash --auto --delete-branch
+            exit 0
+          fi
+          sha=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+          for _ in $(seq 1 40); do
+            checks=$(gh api "repos/${{ github.repository }}/commits/$sha/check-runs" --jq .total_count)
+            if [ "$checks" -gt 0 ]; then
+              break
+            fi
+            sleep 15
+          done
+          gh pr checks "$PR" --watch --interval 20 --fail-fast
+          gh pr merge "$PR" --squash --delete-branch
