@@ -1,0 +1,82 @@
+name: Update RustingStrata
+on:
+  # Chained off the flake workflow so this component builds against the nixpkgs
+  # revision that landed on main first, rather than on a guessed cron offset.
+  workflow_run:
+    workflows: ["Update Flake Inputs"]
+    types:
+      - completed
+  workflow_dispatch:
+concurrency:
+  group: update-rustingstrata
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      branch: ${{ steps.plan.outputs.branch }}
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: main
+          fetch-depth: 0
+      - name: Set commit identity
+        run: |
+          git config user.name "notabug-app[bot]"
+          git config user.email "319846390+notabug-app[bot]@users.noreply.github.com"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+        with:
+          extra-conf: |
+            access-tokens = github.com=${{ steps.app-token.outputs.token }}
+      - name: Bump rustingstrata
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git checkout -B chore/rustingstrata origin/main
+          nix develop --accept-flake-config -c update-rustingstrata
+          if git diff --quiet origin/main HEAD; then
+            echo "rustingstrata: no update available"
+            exit 0
+          fi
+          git push --force-with-lease origin chore/rustingstrata
+          subject=$(git log -1 --format=%s HEAD)
+          number=$(gh pr list --head chore/rustingstrata --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            number=$(gh pr create --base main --head chore/rustingstrata --title "$subject" \
+              --body "Automated rustingstrata bump. The component workflow builds and merges it once the build passes." \
+              --json number --jq .number)
+          fi
+          echo "branch=chore/rustingstrata" >> "$GITHUB_OUTPUT"
+  # Same shape as helium: a fetched tarball, no cargo tree to cache.
+  build:
+    needs: update
+    if: needs.update.outputs.branch != ''
+    uses: ./.github/workflows/component-build.yml
+    with:
+      ref: ${{ needs.update.outputs.branch }}
+      arch: x86_64-linux
+      packages: '["rustingstrata"]'
+      use-magic-nix: false
+    secrets: inherit
+  merge:
+    needs: [update, build]
+    if: needs.update.outputs.branch != '' && needs.build.result == 'success'
+    uses: ./.github/workflows/merge-to-main.yml
+    with:
+      branch: ${{ needs.update.outputs.branch }}
+    secrets: inherit

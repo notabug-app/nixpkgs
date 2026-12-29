@@ -1,9 +1,70 @@
-name: Build Kernel Packages
+name: Update Kernel
 on:
-  workflow_call:
+  # Chained off the flake workflow so this component builds against the nixpkgs
+  # revision that landed on main first, rather than on a guessed cron offset.
+  workflow_run:
+    workflows: ["Update Flake Inputs"]
+    types:
+      - completed
   workflow_dispatch:
+concurrency:
+  group: update-kernel
+  cancel-in-progress: false
+permissions:
+  contents: write
 jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      branch: ${{ steps.plan.outputs.branch }}
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: main
+          fetch-depth: 0
+      - name: Set commit identity
+        run: |
+          git config user.name "notabug-app[bot]"
+          git config user.email "319846390+notabug-app[bot]@users.noreply.github.com"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+        with:
+          extra-conf: |
+            access-tokens = github.com=${{ steps.app-token.outputs.token }}
+      - name: Bump kernel
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git checkout -B chore/kernel origin/main
+          nix develop --accept-flake-config -c update-kernel
+          if git diff --quiet origin/main HEAD; then
+            echo "kernel: no update available"
+            exit 0
+          fi
+          git push --force-with-lease origin chore/kernel
+          subject=$(git log -1 --format=%s HEAD)
+          number=$(gh pr list --head chore/kernel --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            number=$(gh pr create --base main --head chore/kernel --title "$subject" \
+              --body "Automated kernel bump. The component workflow builds and merges it once both models build." \
+              --json number --jq .number)
+          fi
+          echo "branch=chore/kernel" >> "$GITHUB_OUTPUT"
   build:
+    needs: update
+    if: needs.update.outputs.branch != ''
     strategy:
       fail-fast: false
       # One job per model: the kernel is the long pole, so the two models stay
@@ -26,11 +87,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token }}
+          ref: ${{ needs.update.outputs.branch }}
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
         with:
           extra-conf: |
             access-tokens = github.com=${{ steps.app-token.outputs.token }}
+      # No magic-nix-cache here: an unchanged kernel is fetched from Cachix, and
+      # when the pin does move the outputs are what the fleet needs.
       - name: Setup Cachix
         uses: cachix/cachix-action@v17
         with:
@@ -40,12 +104,12 @@ jobs:
       - name: Build kernel and cpupower
         run: |
           outputs=$(nix eval --accept-flake-config --raw ".#packages.aarch64-linux.kernel-rpi${{ matrix.model }}" --apply 'p: builtins.concatStringsSep "," (builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]))')
-          targets=(".#packages.aarch64-linux.kernel-rpi${{ matrix.model }}^$outputs")
+          targets=( ".#packages.aarch64-linux.kernel-rpi${{ matrix.model }}^$outputs" )
           # cpupower-rpi4 and cpupower-rpi5 are the same derivation: it builds
           # from the kernel source, not the built kernel, and is model
           # independent. Building it once in the rpi4 job is enough.
           if [ "${{ matrix.model }}" = "4" ]; then
-            targets+=(".#packages.aarch64-linux.cpupower-rpi4")
+            targets+=( ".#packages.aarch64-linux.cpupower-rpi4" )
           fi
           nix build --accept-flake-config --no-link -L --json "${targets[@]}" > built.json
           jq empty built.json
@@ -71,3 +135,10 @@ jobs:
             echo "Cachix push failed, retrying in 10s (attempt $i/3)..."
             sleep 10
           done
+  merge:
+    needs: [update, build]
+    if: needs.update.outputs.branch != '' && needs.build.result == 'success'
+    uses: ./.github/workflows/merge-to-main.yml
+    with:
+      branch: ${{ needs.update.outputs.branch }}
+    secrets: inherit

@@ -1,0 +1,153 @@
+name: Component Build
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+      packages:
+        required: true
+        type: string
+      use-magic-nix:
+        required: false
+        type: boolean
+        default: false
+jobs:
+  build:
+    runs-on: ${{ inputs.arch == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: ${{ inputs.ref }}
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+        with:
+          extra-conf: |
+            access-tokens = github.com=${{ steps.app-token.outputs.token }}
+      # Runs before the Cachix token exists, so magic-nix-cache pushes build
+      # results to the Actions cache only. Cargo vendor trees and intermediate
+      # objects stay there; they are rebuild fuel, not fleet artifacts.
+      - name: Magic Nix Cache
+        if: inputs.use-magic-nix
+        uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
+          use-gha-cache: true
+          diff-store: false
+      - name: Build and push packages
+        env:
+          PACKAGES_JSON: ${{ inputs.packages }}
+        run: |
+          # One eval per package: outputs, store paths and cargoArtifacts come
+          # from a single JSON result.
+          targets=()
+          for pkg in $(echo "$PACKAGES_JSON" | jq -r '.[]'); do
+            echo "::group::$pkg (${{ inputs.arch }})"
+            info=$(nix eval --accept-flake-config --json ".#packages.${{ inputs.arch }}.$pkg" --apply 'p:
+              let
+                outs = builtins.filter (o: !(builtins.elem o ["dev" "doc" "man" "info" "debug" "installedTests"])) (p.outputs or ["out"]);
+                cargo = p.cargoArtifacts or (p.passthru.cargoArtifacts or null);
+              in {
+                outs = outs;
+                paths = map (o: p.${o}.outPath) outs;
+                cargo = if cargo != null then cargo.outPath else null;
+              }')
+            outputs=$(echo "$info" | jq -r '.outs | join(",")')
+            paths=$(echo "$info" | jq -r '.paths[]')
+
+            cached=true
+            if [ -z "$paths" ]; then
+              cached=false
+            else
+              for p in $paths; do
+                h=$(basename "$p" | cut -d'-' -f1)
+                status=$(curl -s -o /dev/null -w "%{http_code}" -I "https://notabug.cachix.org/${h}.narinfo")
+                if [ "$status" != "200" ]; then
+                  cached=false
+                  break
+                fi
+              done
+            fi
+
+            if [ "$cached" = "true" ]; then
+              echo "$pkg is already cached in Cachix, skipping build."
+              echo "::endgroup::"
+              continue
+            fi
+
+            echo "$pkg is uncached in Cachix; queueing build of $outputs."
+            targets+=( ".#packages.${{ inputs.arch }}.$pkg^$outputs" )
+            # cargoArtifacts is a build target too, so it lands in built.json and
+            # gets pushed with the rest instead of needing its own build and eval.
+            if [ -n "$(echo "$info" | jq -r '.cargo // empty')" ]; then
+              targets+=( ".#packages.${{ inputs.arch }}.$pkg.cargoArtifacts" )
+            fi
+            echo "::endgroup::"
+          done
+
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "Every package is already cached in Cachix; nothing to build."
+            exit 0
+          fi
+
+          echo "Building ${#targets[@]} targets..."
+          rm -f built.json
+          nix build --accept-flake-config --no-link -L --json "${targets[@]}" > built.json
+          jq empty built.json
+
+          built_paths=$(jq -r '.[].outputs | to_entries[] | select(.key | test("^(dev|doc|man|info|debug|installedTests)$") | not) | .value' built.json)
+          if [ -z "$built_paths" ]; then
+            echo "::error::No deployment outputs found in built.json"
+            exit 1
+          fi
+
+          echo "Store paths to push:"
+          echo "$built_paths"
+      # Installed after the build so the magic-nix-cache daemon never sees the
+      # Cachix token: only the deployment outputs below reach notabug.
+      - name: Setup Cachix
+        uses: cachix/cachix-action@v17
+        with:
+          name: notabug
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          skipPush: true
+      - name: Push deployment outputs to Cachix
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |-
+          if [ ! -f built.json ]; then
+            echo "Nothing was built; every output is already in Cachix."
+            exit 0
+          fi
+          built_paths=$(jq -r '.[].outputs | to_entries[] | select(.key | test("^(dev|doc|man|info|debug|installedTests)$") | not) | .value' built.json)
+          if [ -z "$built_paths" ]; then
+            echo "::error::No deployment outputs found in built.json"
+            exit 1
+          fi
+          for i in 1 2 3; do
+            if echo "$built_paths" | cachix push notabug; then
+              exit 0
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::Failed to push to Cachix after 3 attempts"
+              exit 1
+            fi
+            echo "Cachix push failed, retrying in 10s (attempt $i/3)..."
+            sleep 10
+          done

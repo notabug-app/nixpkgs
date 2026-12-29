@@ -1,0 +1,66 @@
+name: Merge To Main
+on:
+  workflow_call:
+    inputs:
+      branch:
+        required: true
+        type: string
+      title:
+        required: false
+        type: string
+      body:
+        required: false
+        type: string
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: main
+          fetch-depth: 0
+      - name: Set commit identity
+        run: |
+          git config user.name "notabug-app[bot]"
+          git config user.email "319846390+notabug-app[bot]@users.noreply.github.com"
+      # Component workflows each touch one key of versions.json, so two of them
+      # can reach this job at once and move main underneath each other. The PR
+      # is the changelog record; GitHub rebases the squash on retry.
+      - name: Merge component PR into main
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ inputs.branch }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+        run: |-
+          set -euo pipefail
+          subject=${TITLE:-$(git log -1 --format=%s "origin/$BRANCH")}
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            number=$(gh pr create --base main --head "$BRANCH" --title "$subject" \
+              --body "${BODY:-Automated component bump.}" --json number --jq .number)
+            echo "opened PR #$number for $BRANCH"
+          fi
+          for attempt in 1 2; do
+            if gh pr merge "$number" --squash --delete-branch; then
+              echo "merged PR #$number ($BRANCH) into main"
+              exit 0
+            fi
+            echo "merge attempt $attempt failed; retrying against fresh main"
+            sleep 5
+          done
+          echo "::error::could not merge PR #$number ($BRANCH) into main"
+          exit 1
