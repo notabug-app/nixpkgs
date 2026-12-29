@@ -23,20 +23,28 @@ pkgs.writeShellApplication {
       -h | --help            Show this help
 
     Packages (any combination, repeatable):
-      flake                  nix flake update
+      flake                  every flake input below
       kernel                 raspberrypi/linux rpi-* branch HEAD
       vaultwarden            vaultwarden release + bw_web_builds bundle
       helium                 imputnet/helium-linux release (x86_64-linux)
       rustingstrata          RustingStudio/RustingStrata release (x86_64-linux)
 
+    Flake inputs, each updatable on its own so one broken input does not hold
+    back the rest:
+      nixpkgs nixos-raspberrypi treefmt-nix cf void firn
+
     Examples:
       update-flake --all --status      # see what would change
       update-flake kernel helium       # bump just two packages
+      update-flake void                # bump only the void input
       update-flake --all --auto-push   # bump everything and publish
     EOF
     }
 
     ALL_TARGETS=(flake kernel vaultwarden helium rustingstrata)
+    # The flake's own inputs, updatable individually. `flake` as a target means
+    # all of them; naming one updates only that input.
+    FLAKE_INPUTS=(nixpkgs nixos-raspberrypi treefmt-nix cf void firn)
     RAW_TARGETS=()   # user-supplied selections; "ALL" is the --all marker
 
     # Everything here is parsed locally so unknown words land in RAW_TARGETS
@@ -57,6 +65,9 @@ pkgs.writeShellApplication {
     }
 
     # Resolve --all / package names into a deduplicated, ordered TARGETS list.
+    # Package targets come first in ALL_TARGETS order, then any flake input
+    # named explicitly, so `flake void` updates all inputs and then void again
+    # (a no-op the second time) rather than reordering the work.
     resolve_targets() {
       local r valid t
       declare -A SELECTED=()
@@ -67,15 +78,18 @@ pkgs.writeShellApplication {
           continue
         fi
         valid=0
-        for t in "''${ALL_TARGETS[@]}"; do
+        for t in "''${ALL_TARGETS[@]+"''${ALL_TARGETS[@]}"}" "''${FLAKE_INPUTS[@]}"; do
           [ "$r" = "$t" ] && { valid=1; break; }
         done
-        [ "$valid" -eq 1 ] || fail "unknown package '$r' (expected one of: flake kernel vaultwarden helium rustingstrata)"
+        [ "$valid" -eq 1 ] || fail "unknown target '$r' (expected one of: flake kernel vaultwarden helium rustingstrata nixpkgs nixos-raspberrypi treefmt-nix cf void firn)"
         SELECTED["$r"]=1
       done
 
       TARGETS=()
       for t in "''${ALL_TARGETS[@]}"; do
+        [ "''${SELECTED[$t]:-0}" = "1" ] && TARGETS+=("$t")
+      done
+      for t in "''${FLAKE_INPUTS[@]}"; do
         [ "''${SELECTED[$t]:-0}" = "1" ] && TARGETS+=("$t")
       done
       # The [ ... ] && append above legitimately fails for unselected targets;
@@ -84,61 +98,59 @@ pkgs.writeShellApplication {
       return 0
     }
 
-    # Runs a real input update against a scratch lock file and only applies it
-    # afterwards, so `nix flake update --output-lock-file` can report exactly
-    # what would move without ever touching the repo's flake.lock.
+    # Resolves and applies one input at a time. A bare `nix flake update`
+    # refreshes every input in a single resolution, so one unreachable or
+    # non-evaluating input would fail the whole run; naming each input keeps a
+    # broken void from holding back nixpkgs. Each candidate is resolved against
+    # a scratch copy and applied only if that input's own revision moved.
     update_flake_inputs() {
       # `scratch` stays global on purpose: the EXIT trap fires at script exit,
       # after this function has returned and its locals are gone; a
       # function-local variable would already be unset by then, and under
       # `set -u` that expansion error would make every successful run fail.
-      scratch="$(mktemp)"
-
+      local name candidate old_rev new_rev
+      local -a INPUTS=("$@")
+      if [ "''${#INPUTS[@]}" -eq 0 ]; then
+        INPUTS=("''${FLAKE_INPUTS[@]}")
+      fi
+      scratch=""
       trap 'rm -f "$scratch"' EXIT
 
-      # `nix flake update` writes only to the scratch file here; a failure
-      # means some input is unreachable. In real runs that must be fatal, but
-      # in --status it should not hide the remaining checks: warn and carry on.
-      if ! nix flake update --accept-flake-config \
-        --output-lock-file "$scratch"; then
-        rm -f "$scratch"
-        if [ "$DRY_RUN" -eq 1 ]; then
-          echo "warning: could not refresh flake inputs; skipping the flake check" >&2
-          return 0
+      for name in "''${INPUTS[@]}"; do
+        candidate="$(mktemp)"
+        cp -- flake.lock "$candidate"
+        scratch="$candidate"
+
+        # A failure here means this input is unreachable; warn and move to the
+        # next one instead of abandoning the whole update.
+        if ! nix flake update "$name" --accept-flake-config \
+          --output-lock-file "$candidate"; then
+          rm -f "$candidate"
+          echo "warning: could not update input $name; carrying on with the rest" >&2
+          continue
         fi
-        fail "nix flake update failed (see errors above)"
-      fi
 
-      if cmp -s flake.lock "$scratch"; then
-        echo "All inputs are up to date."
-        return 0
-      fi
+        if cmp -s flake.lock "$candidate"; then
+          rm -f "$candidate"
+          continue
+        fi
 
-      # Per-input old -> new revisions, straight from the two lock files.
-      # `-r` keeps @tsv output as raw TSV; without it jq JSON-encodes the
-      # result (escaping tabs), which would break the tab-separated parsing
-      # below.
-      lines="$(jq -rs '
-        .[0].nodes as $o | .[1].nodes as $n |
-        [($o | keys[]), ($n | keys[])] | unique | .[] as $k
-        | select(($o[$k].locked.rev // "") != ($n[$k].locked.rev // ""))
-        | [$k, ($o[$k].locked.rev // "unlocked"), ($n[$k].locked.rev // "unlocked")]
-        | @tsv' flake.lock "$scratch")"
+        old_rev="$(jq -r --arg n "$name" '.nodes[$n].locked.rev // "unlocked"' flake.lock)"
+        new_rev="$(jq -r --arg n "$name" '.nodes[$n].locked.rev // "unlocked"' "$candidate")"
 
-      if [ "$DRY_RUN" -eq 1 ]; then
-        while IFS=$'\t' read -r name old_rev new_rev; do
-          [ -n "$name" ] || continue
+        if [ "$DRY_RUN" -eq 1 ]; then
           printf 'flake input %s: %s -> %s (update available)\n' \
             "$name" "''${old_rev:0:7}" "''${new_rev:0:7}"
-        done <<<"$lines"
-      else
-        # Apply the candidate lock file in one atomic-ish copy.
-        cp -- "$scratch" flake.lock
-        while IFS=$'\t' read -r name old_rev new_rev; do
-          [ -n "$name" ] || continue
-          record_update flake "$name (''${old_rev:0:7} -> ''${new_rev:0:7})"
-        done <<<"$lines"
-      fi
+          rm -f "$candidate"
+          continue
+        fi
+
+        # Apply this input's lock and keep it as the new base, so later inputs
+        # resolve against the revision just landed rather than the original one.
+        cp -- "$candidate" flake.lock
+        rm -f "$candidate"
+        record_update flake "$name (''${old_rev:0:7} -> ''${new_rev:0:7})"
+      done
     }
 
     AUTO_PUSH=0
@@ -191,6 +203,10 @@ pkgs.writeShellApplication {
           echo "Checking for flake input updates..."
           update_flake_inputs
           ;;
+        nixpkgs|nixos-raspberrypi|treefmt-nix|cf|void|firn)
+          echo "Checking flake input $target..."
+          update_flake_inputs "$target"
+          ;;
         kernel|vaultwarden|helium|rustingstrata)
           echo "Checking for $target updates..."
           if [ "$DRY_RUN" -eq 1 ]; then
@@ -223,6 +239,14 @@ pkgs.writeShellApplication {
     fi
 
     COMMIT_MSG="chore: update flake and packages"
+    # Naming a single input gives that PR its own subject, so the changelog
+    # reads as one input per commit instead of a generic flake bump.
+    if [ "''${#TARGETS[@]}" -eq 1 ]; then
+      case "''${TARGETS[0]}" in
+        nixpkgs|nixos-raspberrypi|treefmt-nix|cf|void|firn)
+          COMMIT_MSG="chore(flake): update ''${TARGETS[0]}" ;;
+      esac
+    fi
     if [ -s "$UPDATE_MSG_FILE" ]; then
       COMMIT_MSG="$COMMIT_MSG
 
