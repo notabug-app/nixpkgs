@@ -8,7 +8,6 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: write
-  pull-requests: write
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -26,69 +25,21 @@ jobs:
         with:
           token: ${{ steps.app-token.outputs.token }}
           ref: staging
+      - name: Set commit identity
+        run: |
+          git config user.name "notabug-app[bot]"
+          git config user.email "319846390+notabug-app[bot]@users.noreply.github.com"
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
         with:
           extra-conf: |
             access-tokens = github.com=${{ steps.app-token.outputs.token }}
+      # Commit straight to staging and push: the push fires Build Nix Packages
+      # once, whose promote job fast-forwards main. No bump PR, so no second
+      # build run on a chore/update-flake branch.
       - name: Run Update Script
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         # On this Nix release a single quoted `-c` string is exec'd verbatim,
         # so the command and its flags must be passed as separate arguments.
-        run: nix develop --accept-flake-config -c update-flake --all
-      - name: Read PR Message
-        id: pr_msg
-        run: |
-          if [ -f .pr-message ]; then
-            echo "body<<EOF" >> $GITHUB_OUTPUT
-            cat .pr-message >> $GITHUB_OUTPUT
-            echo "EOF" >> $GITHUB_OUTPUT
-            rm .pr-message
-          else
-            echo "body=chore: update flake and packages" >> $GITHUB_OUTPUT
-          fi
-      - name: Create Pull Request
-        id: cpr
-        uses: peter-evans/create-pull-request@v8
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          commit-message: ${{ steps.pr_msg.outputs.body }}
-          title: "chore: update flake and packages"
-          body: ${{ steps.pr_msg.outputs.body }}
-          branch: "chore/update-flake"
-          base: staging
-          delete-branch: true
-          sign-commits: true
-      - name: Auto-Merge Pull Request
-        # `updated` matters too: when a bump PR is still open from an earlier
-        # day, create-pull-request updates it instead of creating a new one, and
-        # gating on `created` would leave that PR without auto-merge.
-        if: steps.cpr.outputs.pull-request-number != ''
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR: ${{ steps.cpr.outputs.pull-request-number }}
-        run: |
-          # --auto only applies while the PR is blocked: GitHub rejects
-          # enablePullRequestAutoMerge with "Pull request is in clean status"
-          # once the PR is mergeable, and staging has no branch protection, so a
-          # bump PR is clean immediately. Blocked PRs get auto-merge (it waits
-          # for the required checks); a clean one waits for Build Nix Packages
-          # to register its checks and pass, then merges directly. A PR touching
-          # no build path registers no checks at all and merges once the window
-          # below expires.
-          state=$(gh pr view "$PR" --json mergeStateStatus --jq .mergeStateStatus)
-          if [ "$state" != "CLEAN" ] && [ "$state" != "HASHED" ]; then
-            gh pr merge "$PR" --squash --auto --delete-branch
-            exit 0
-          fi
-          sha=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
-          for _ in $(seq 1 40); do
-            checks=$(gh api "repos/${{ github.repository }}/commits/$sha/check-runs" --jq .total_count)
-            if [ "$checks" -gt 0 ]; then
-              break
-            fi
-            sleep 15
-          done
-          gh pr checks "$PR" --watch --interval 20 --fail-fast
-          gh pr merge "$PR" --squash --delete-branch
+        run: nix develop --accept-flake-config -c update-flake --all --auto-push

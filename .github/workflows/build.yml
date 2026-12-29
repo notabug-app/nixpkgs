@@ -8,9 +8,8 @@ on:
       - 'flake.lock'
       - 'versions.json'
       - '.github/workflows/**'
-  # The daily bump PR needs checks to wait on: update.yml enables auto-merge,
-  # which merges as soon as these complete (or immediately when there are
-  # none, which is what a push-only trigger leaves the PR with).
+  # Covers hand-opened PRs against staging. The daily bump commits to staging
+  # directly, so it only ever triggers the push run above.
   pull_request:
     branches:
       - staging

@@ -11,8 +11,8 @@ pkgs.writeShellApplication {
     Usage: update-flake [options] [package...]
 
     Updates flake inputs and pinned packages, then commits to the staging
-    branch. Nothing is pushed unless --auto-push is passed; in CI a separate
-    PR action turns the commit into a pull request instead.
+    branch. Nothing is pushed unless --auto-push is passed; CI passes it, so
+    the push lands on staging directly and its push-triggered build runs once.
 
     Options:
       --all                  Flake inputs plus every package below
@@ -230,13 +230,6 @@ pkgs.writeShellApplication {
     $(cat "$UPDATE_MSG_FILE")"
     fi
     rm -f "$UPDATE_MSG_FILE"
-
-    # In CI the PR action owns the commit; we only hand it the message.
-    if [ "''${GITHUB_ACTIONS:-}" = "true" ]; then
-      echo "Running in GitHub Actions; the PR action will commit this."
-      echo "$COMMIT_MSG" > .pr-message
-      exit 0
-    fi
 
     if [ "$NO_COMMIT" -eq 1 ]; then
       git restore --staged flake.lock versions.json 2>/dev/null || true
