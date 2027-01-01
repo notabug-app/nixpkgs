@@ -1,74 +1,47 @@
-name: Update Kernel
+name: Component Ship
 on:
-  # Chained off the flake workflow so this component builds against the nixpkgs
-  # revision that landed on main first, rather than on a guessed cron offset.
-  workflow_run:
-    workflows: ["Update Flake Inputs"]
-    types:
-      - completed
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      branch:
+        required: true
+        type: string
+      kind:
+        required: false
+        type: string
+        default: packages
+      builds:
+        required: true
+        type: string
+# One component per run: its branches merge in the order their builds finish,
+# and merge-to-main.yml retries against a fresh main if two collide.
 concurrency:
-  group: update-kernel
+  group: ship-${{ inputs.branch }}
   cancel-in-progress: false
 permissions:
   contents: write
 jobs:
-  update:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      branch: ${{ steps.plan.outputs.branch }}
-    steps:
-      - name: Generate GitHub App Token
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          ref: main
-          fetch-depth: 0
-      - name: Set commit identity
-        run: |
-          git config user.name "notabug-app[bot]"
-          git config user.email "319846390+notabug-app[bot]@users.noreply.github.com"
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
-        with:
-          extra-conf: |
-            access-tokens = github.com=${{ steps.app-token.outputs.token }}
-      - name: Bump kernel
-        id: plan
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          git checkout -B chore/kernel origin/main
-          nix develop --accept-flake-config -c update-kernel
-          if git diff --quiet origin/main HEAD; then
-            echo "kernel: no update available"
-            exit 0
-          fi
-          git push --force-with-lease origin chore/kernel
-          subject=$(git log -1 --format=%s HEAD)
-          number=$(gh pr list --head chore/kernel --state open --json number --jq '.[0].number // empty')
-          if [ -z "$number" ]; then
-            number=$(gh pr create --base main --head chore/kernel --title "$subject" \
-              --body "Automated kernel bump. The component workflow builds and merges it once both models build." \
-              --json number --jq .number)
-          fi
-          echo "branch=chore/kernel" >> "$GITHUB_OUTPUT"
-  build:
-    needs: update
-    if: needs.update.outputs.branch != ''
+  # One leg per arch/package group the component needs. Skipped entirely for
+  # the kernel, which builds its own models below.
+  packages:
+    if: inputs.kind == 'packages'
     strategy:
       fail-fast: false
-      # One job per model: the kernel is the long pole, so the two models stay
-      # on separate runners and build concurrently.
+      matrix:
+        build: ${{ fromJson(inputs.builds) }}
+    uses: ./.github/workflows/component-build.yml
+    with:
+      ref: ${{ inputs.branch }}
+      arch: ${{ matrix.build.arch }}
+      packages: ${{ toJson(matrix.build.packages) }}
+      use-magic-nix: ${{ matrix.build.useMagicNix }}
+    secrets: inherit
+  # The kernel is the long pole, so the two models build concurrently on ARM
+  # runners. No magic-nix-cache: an unchanged kernel comes from Cachix, and
+  # when the pin moves the outputs are what the fleet needs.
+  kernel:
+    if: inputs.kind == 'kernel'
+    strategy:
+      fail-fast: false
       matrix:
         model:
           - "4"
@@ -87,14 +60,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token }}
-          ref: ${{ needs.update.outputs.branch }}
+          ref: ${{ inputs.branch }}
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
         with:
           extra-conf: |
             access-tokens = github.com=${{ steps.app-token.outputs.token }}
-      # No magic-nix-cache here: an unchanged kernel is fetched from Cachix, and
-      # when the pin does move the outputs are what the fleet needs.
       - name: Setup Cachix
         uses: cachix/cachix-action@v17
         with:
@@ -135,10 +106,13 @@ jobs:
             echo "Cachix push failed, retrying in 10s (attempt $i/3)..."
             sleep 10
           done
+  # A skipped job reports success, so this gate is "every build leg that ran
+  # succeeded". Two components merging at once are handled by the retry in
+  # merge-to-main.yml, which rebases the squash onto a fresh main.
   merge:
-    needs: [update, build]
-    if: needs.update.outputs.branch != '' && needs.build.result == 'success'
+    needs: [packages, kernel]
+    if: inputs.branch != '' && needs.packages.result == 'success' && needs.kernel.result == 'success'
     uses: ./.github/workflows/merge-to-main.yml
     with:
-      branch: ${{ needs.update.outputs.branch }}
+      branch: ${{ inputs.branch }}
     secrets: inherit

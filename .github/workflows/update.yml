@@ -1,0 +1,127 @@
+name: Update Components
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+# One run scans every component, so a manual dispatch and the nightly cron
+# cannot interleave: the second waits for the first.
+concurrency:
+  group: update-components
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  # The single entry point: scan each component, and give every one that moved
+  # its own branch off main. `ship` fans those branches out into builds and
+  # merges, so a component that fails to build only stalls itself.
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      components: ${{ steps.plan.outputs.components }}
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: main
+          fetch-depth: 0
+      - name: Set commit identity
+        run: |
+          git config user.name "notabug-app[bot]"
+          git config user.email "319846390+notabug-app[bot]@users.noreply.github.com"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+        with:
+          extra-conf: |
+            access-tokens = github.com=${{ steps.app-token.outputs.token }}
+      # Every component is scanned on its own branch off main, so the bumps do
+      # not stack on each other and each one can merge independently. An
+      # unreachable upstream warns and moves to the next component instead of
+      # losing the whole run.
+      - name: Scan components and branch
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |-
+          set -euo pipefail
+          entries='[]'
+          add_component() { # <name> <kind> <builds-json>
+            entries=$(jq -c \
+              --arg name "$1" --arg branch "chore/$1" --arg kind "$2" --argjson builds "$3" \
+              '. + [{name: $name, branch: $branch, kind: $kind, builds: $builds}]' <<<"$entries")
+          }
+
+          for component in flake kernel vaultwarden helium rustingstrata; do
+            git checkout -B "chore/$component" origin/main
+
+            if [ "$component" = "flake" ]; then
+              # The flake's own inputs, one commit; the component scripts each
+              # bump their own pin in versions.json.
+              nix develop --accept-flake-config -c update-flake flake \
+                || echo "warning: flake scan failed; carrying on with the rest" >&2
+            else
+              "update-$component" \
+                || echo "warning: $component scan failed; carrying on with the rest" >&2
+            fi
+
+            if git diff --quiet origin/main HEAD; then
+              echo "$component: no update available"
+              continue
+            fi
+
+            git push --force-with-lease origin "chore/$component"
+
+            # `kind` picks the build shape in component-ship.yml; `builds` is
+            # the list of arch/package legs the component needs.
+            case "$component" in
+              flake)
+                kind=packages
+                # cf and void are Rust services on x86_64; firn and the
+                # Raspberry Pi helpers are the rest of the input-driven set.
+                builds='[{"arch":"x86_64-linux","packages":["firn"],"useMagicNix":true},{"arch":"aarch64-linux","packages":["cf","void","libraspberrypi","raspberrypi-utils"],"useMagicNix":true}]'
+                ;;
+              kernel)
+                # Built per model on ARM runners, not through component-build.
+                kind=kernel
+                builds='[]'
+                ;;
+              vaultwarden)
+                kind=packages
+                builds='[{"arch":"aarch64-linux","packages":["vaultwarden","vaultwarden-vault"],"useMagicNix":true}]'
+                ;;
+              helium)
+                # A fetched tarball: no cargo tree for the Actions cache.
+                kind=packages
+                builds='[{"arch":"x86_64-linux","packages":["helium"],"useMagicNix":false}]'
+                ;;
+              rustingstrata)
+                kind=packages
+                builds='[{"arch":"x86_64-linux","packages":["rustingstrata"],"useMagicNix":false}]'
+                ;;
+            esac
+            add_component "$component" "$kind" "$builds"
+          done
+
+          echo "components=$entries" >> "$GITHUB_OUTPUT"
+  # One job per changed component: build what moved, then merge that branch.
+  ship:
+    needs: scan
+    if: needs.scan.outputs.components != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJson(needs.scan.outputs.components) }}
+    uses: ./.github/workflows/component-ship.yml
+    with:
+      branch: ${{ matrix.component.branch }}
+      kind: ${{ matrix.component.kind }}
+      builds: ${{ toJson(matrix.component.builds) }}
+    secrets: inherit
