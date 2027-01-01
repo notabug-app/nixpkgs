@@ -59,18 +59,58 @@ jobs:
               '. + [{name: $name, branch: $branch, kind: $kind, builds: $builds}]' <<<"$entries")
           }
 
-          for component in flake kernel vaultwarden helium rustingstrata; do
+          COMPONENTS=(flake kernel vaultwarden helium rustingstrata)
+          # The flake's own inputs, each scanned and branched on its own so a
+          # broken input only holds back its own bump.
+          FLAKE_INPUTS=(nixpkgs nixos-raspberrypi treefmt-nix cf void firn)
+
+          # Which packages prove an input still works. cf and void are the Pi
+          # Rust services; libraspberrypi and raspberrypi-utils come from
+          # nixos-raspberrypi; firn is the x86_64 service.
+          input_builds() { # <input> -> JSON array of build legs
+            case "$1" in
+              # nixpkgs is under every input, so the whole set rebuilds against it.
+              nixpkgs)
+                echo '[{"arch":"x86_64-linux","packages":["firn"],"useMagicNix":true},{"arch":"aarch64-linux","packages":["cf","void","libraspberrypi","raspberrypi-utils"],"useMagicNix":true}]'
+                ;;
+              nixos-raspberrypi)
+                echo '[{"arch":"aarch64-linux","packages":["libraspberrypi","raspberrypi-utils"],"useMagicNix":true}]'
+                ;;
+              cf) echo '[{"arch":"aarch64-linux","packages":["cf"],"useMagicNix":true}]' ;;
+              void) echo '[{"arch":"aarch64-linux","packages":["void"],"useMagicNix":true}]' ;;
+              firn) echo '[{"arch":"x86_64-linux","packages":["firn"],"useMagicNix":true}]' ;;
+              # Formatting tooling: no deployed package depends on it.
+              treefmt-nix) echo '[]' ;;
+            esac
+          }
+
+          for component in "${COMPONENTS[@]}"; do
+            # The flake entry is not a component of its own: it expands to one
+            # branch per input, named flake-<input>.
+            if [ "$component" = "flake" ]; then
+              for input in "${FLAKE_INPUTS[@]}"; do
+                name="flake-$input"
+                git checkout -B "chore/$name" origin/main
+
+                nix develop --accept-flake-config -c update-flake "$input" \
+                  || echo "warning: $name scan failed; carrying on with the rest" >&2
+
+                if git diff --quiet origin/main HEAD; then
+                  echo "$name: no update available"
+                  continue
+                fi
+
+                git push --force-with-lease origin "chore/$name"
+                add_component "$name" packages "$(input_builds "$input")"
+              done
+              continue
+            fi
+
             git checkout -B "chore/$component" origin/main
 
-            if [ "$component" = "flake" ]; then
-              # The flake's own inputs, one commit; the component scripts each
-              # bump their own pin in versions.json.
-              nix develop --accept-flake-config -c update-flake flake \
-                || echo "warning: flake scan failed; carrying on with the rest" >&2
-            else
-              "update-$component" \
-                || echo "warning: $component scan failed; carrying on with the rest" >&2
-            fi
+            # Each component script bumps its own pin in versions.json.
+            "update-$component" \
+              || echo "warning: $component scan failed; carrying on with the rest" >&2
 
             if git diff --quiet origin/main HEAD; then
               echo "$component: no update available"
@@ -82,12 +122,6 @@ jobs:
             # `kind` picks the build shape in component-ship.yml; `builds` is
             # the list of arch/package legs the component needs.
             case "$component" in
-              flake)
-                kind=packages
-                # cf and void are Rust services on x86_64; firn and the
-                # Raspberry Pi helpers are the rest of the input-driven set.
-                builds='[{"arch":"x86_64-linux","packages":["firn"],"useMagicNix":true},{"arch":"aarch64-linux","packages":["cf","void","libraspberrypi","raspberrypi-utils"],"useMagicNix":true}]'
-                ;;
               kernel)
                 # Built per model on ARM runners, not through component-build.
                 kind=kernel
