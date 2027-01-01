@@ -10,15 +10,15 @@ pkgs.writeShellApplication {
       cat <<'EOF'
     Usage: update-flake [options] [package...]
 
-    Updates flake inputs and pinned packages, then commits to the staging
-    branch. Nothing is pushed unless --auto-push is passed; CI passes it, so
-    the push lands on staging directly and its push-triggered build runs once.
+    Updates flake inputs and pinned packages, then commits to main. Nothing is
+    pushed unless --auto-push is passed; CI does the same on a chore branch off
+    main, builds each component, and merges only once the build passes.
 
     Options:
       --all                  Flake inputs plus every package below
       -n | --dry-run |
       --status               Report updates that are available; change nothing
-      --auto-push            Push origin/staging after committing
+      --auto-push            Push origin main after committing
       --no-commit            Stage nothing and commit nothing
       -h | --help            Show this help
 
@@ -164,8 +164,8 @@ pkgs.writeShellApplication {
     if [ "$DRY_RUN" -eq 1 ]; then
       echo "Status check: reporting available updates, changing nothing."
     else
-      # Keep staging in sync with origin before touching anything (local only;
-      # CI checks out a fresh staging branch instead).
+      # Keep main in sync with origin before touching anything (local only;
+      # CI checks out a fresh chore branch off main instead).
       if [ "''${GITHUB_ACTIONS:-}" != "true" ]; then
         if [ -n "$(git status --porcelain -uno)" ]; then
           fail "working tree has uncommitted changes; stash or commit them first"
@@ -176,22 +176,18 @@ pkgs.writeShellApplication {
         echo "Fetching origin..."
         # --quiet keeps git from printing per-ref fetch noise; real progress
         # still goes to the terminal via our own echo lines above.
-        git fetch --quiet origin staging main
+        git fetch --quiet origin main
 
-        if [ "$ORIGINAL_BRANCH" != "staging" ]; then
-          echo "Switching to staging branch..."
-          if git show-ref --verify --quiet refs/heads/staging; then
-            git checkout staging
+        if [ "$ORIGINAL_BRANCH" != "main" ]; then
+          echo "Switching to main branch..."
+          if git show-ref --verify --quiet refs/heads/main; then
+            git checkout main
           else
-            git checkout -b staging --track origin/staging
+            git checkout -b main --track origin/main
           fi
         fi
 
-        git pull --ff-only --quiet origin staging
-        if ! git merge-base --is-ancestor origin/main staging; then
-          echo "Merging origin/main into staging..."
-          git merge --no-edit --quiet origin/main
-        fi
+        git pull --ff-only --quiet origin main
       fi
     fi
 
@@ -231,7 +227,7 @@ pkgs.writeShellApplication {
       echo "No changes to commit"
       rm -f "$UPDATE_MSG_FILE"
       if [ "''${GITHUB_ACTIONS:-}" != "true" ] && [ -n "''${ORIGINAL_BRANCH:-}" ] \
-        && [ "$ORIGINAL_BRANCH" != "staging" ]; then
+        && [ "$ORIGINAL_BRANCH" != "main" ]; then
         echo "Switching back to ''${ORIGINAL_BRANCH}..."
         git checkout "''${ORIGINAL_BRANCH}"
       fi
@@ -262,15 +258,15 @@ pkgs.writeShellApplication {
     fi
 
     git commit -m "$COMMIT_MSG"
-    echo "Changes committed to staging!"
+    echo "Changes committed to main!"
 
     if [ "$AUTO_PUSH" -eq 1 ]; then
-      echo "Pushing changes to origin/staging..."
-      git push origin staging
-      echo "Pushed to origin/staging. GitHub Actions will build packages and merge into main on completion."
+      echo "Pushing changes to origin/main..."
+      git push origin main
+      echo "Pushed to origin/main. GitHub Actions will build each component and merge once the build passes."
     else
       echo "Not pushing (pass --auto-push to publish). To push manually:"
-      echo "  git push origin staging"
+      echo "  git push origin main"
     fi
   '';
 }
