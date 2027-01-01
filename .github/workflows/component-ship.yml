@@ -20,8 +20,13 @@ on:
 concurrency:
   group: ship-${{ inputs.branch }}
   cancel-in-progress: false
+# The kernel job mints an App token (id-token), the package legs below ask for
+# id-token too, and the merge job opens and edits PRs (pull-requests). Granting
+# them here is what lets the reusable workflows below use them.
 permissions:
   contents: write
+  id-token: write
+  pull-requests: write
 jobs:
   # One leg per arch/package group the component needs. Skipped entirely for
   # the kernel, which builds its own models below.

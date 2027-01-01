@@ -8,8 +8,13 @@ on:
 concurrency:
   group: update-components
   cancel-in-progress: false
+# A reusable workflow can only ask for permissions its caller grants, so the
+# scan's App token (id-token), the PR title (pull-requests) and the branch
+# pushes (contents) all have to be granted here for the jobs below to use them.
 permissions:
   contents: write
+  id-token: write
+  pull-requests: write
 jobs:
   # The single entry point: scan each component, and give every one that moved
   # its own branch off main. `ship` fans those branches out into builds and
