@@ -53,10 +53,58 @@ jobs:
         run: |-
           set -euo pipefail
           entries='[]'
-          add_component() { # <name> <kind> <builds-json>
+          add_component() { # <name> <kind> <builds-json> <title>
             entries=$(jq -c \
               --arg name "$1" --arg branch "chore/$1" --arg kind "$2" --argjson builds "$3" \
-              '. + [{name: $name, branch: $branch, kind: $kind, builds: $builds}]' <<<"$entries")
+              --arg title "$4" \
+              '. + [{name: $name, branch: $branch, kind: $kind, builds: $builds, title: $title}]' <<<"$entries")
+          }
+
+          # What this bump pins: an input's locked revision, a kernel commit, or
+          # a package version. Recorded in the PR title so the next run can tell
+          # a fixed revision from one that already failed to build.
+          component_hash() { # <name>
+            case "$1" in
+              flake-*)
+                jq -r --arg n "${1#flake-}" '.nodes[$n].locked.rev // "unlocked"' flake.lock | cut -c1-7
+                ;;
+              kernel) jq -r '.kernel.tag // "none"' versions.json | cut -c1-7 ;;
+              vaultwarden) jq -r '.vaultwarden.version // "none"' versions.json ;;
+              helium) jq -r '.helium.version // "none"' versions.json ;;
+              rustingstrata) jq -r '.rustingstrata.version // "none"' versions.json ;;
+            esac
+          }
+
+          # Push the branch and queue it for a build. A component whose open PR
+          # already records this exact hash was built and failed: rebuilding the
+          # same revision would fail the same way, so it is left untouched until
+          # a fix moves the hash. A moved hash replaces the broken branch with
+          # the fixed one, and the PR title follows so the record stays true.
+          queue_component() { # <name> <kind> <builds-json>
+            local name="$1" kind="$2" builds="$3"
+            local hash subject recorded number previous_hash
+
+            hash="$(component_hash "$name")"
+            subject="$(git log -1 --format=%s HEAD)"
+
+            recorded="$(gh pr list --head "chore/$name" --state open --json number,title \
+              --jq '(.[0] // empty) | "\(.number)+\(.title)"')"
+            if [ -z "$recorded" ]; then
+              git push --force-with-lease origin "chore/$name"
+              add_component "$name" "$kind" "$builds" "$subject ($hash)"
+              return 0
+            fi
+
+            number="${recorded%%+*}"
+            previous_hash="$(printf '%s' "${recorded#*+}" | sed -E 's/.*\(([^()]+)\)$/\1/')"
+            if [ "$previous_hash" = "$hash" ]; then
+              echo "$name: PR #$number already tried $hash; waiting for a fix"
+              return 0
+            fi
+
+            git push --force-with-lease origin "chore/$name"
+            gh pr edit "$number" --title "$subject ($hash)"
+            add_component "$name" "$kind" "$builds" "$subject ($hash)"
           }
 
           COMPONENTS=(flake kernel vaultwarden helium rustingstrata)
@@ -100,8 +148,7 @@ jobs:
                   continue
                 fi
 
-                git push --force-with-lease origin "chore/$name"
-                add_component "$name" packages "$(input_builds "$input")"
+                queue_component "$name" packages "$(input_builds "$input")"
               done
               continue
             fi
@@ -116,8 +163,6 @@ jobs:
               echo "$component: no update available"
               continue
             fi
-
-            git push --force-with-lease origin "chore/$component"
 
             # `kind` picks the build shape in component-ship.yml; `builds` is
             # the list of arch/package legs the component needs.
@@ -141,7 +186,7 @@ jobs:
                 builds='[{"arch":"x86_64-linux","packages":["rustingstrata"],"useMagicNix":false}]'
                 ;;
             esac
-            add_component "$component" "$kind" "$builds"
+            queue_component "$component" "$kind" "$builds"
           done
 
           echo "components=$entries" >> "$GITHUB_OUTPUT"
@@ -158,4 +203,5 @@ jobs:
       branch: ${{ matrix.component.branch }}
       kind: ${{ matrix.component.kind }}
       builds: ${{ toJson(matrix.component.builds) }}
+      title: ${{ matrix.component.title }}
     secrets: inherit

@@ -12,6 +12,9 @@ on:
       builds:
         required: true
         type: string
+      title:
+        required: false
+        type: string
 # One component per run: its branches merge in the order their builds finish,
 # and merge-to-main.yml retries against a fresh main if two collide.
 concurrency:
@@ -109,44 +112,15 @@ jobs:
   # A skipped job reports success, so this gate is "every build leg that ran
   # succeeded". Two components merging at once are handled by the retry in
   # merge-to-main.yml, which rebases the squash onto a fresh main.
+  #
+  # A failed build leaves its branch and PR in place, titled with the revision
+  # that failed. update.yml's scan reads that title back: the same revision is
+  # not rebuilt, and a fixed one replaces the branch and retitles the PR.
   merge:
     needs: [packages, kernel]
     if: inputs.branch != '' && needs.packages.result == 'success' && needs.kernel.result == 'success'
     uses: ./.github/workflows/merge-to-main.yml
     with:
       branch: ${{ inputs.branch }}
+      title: ${{ inputs.title }}
     secrets: inherit
-  # A branch that never built is dead weight: the next scan restarts the same
-  # input from a fresh branch off main, so the broken one is removed here
-  # instead of lingering with a PR nobody can merge.
-  cleanup:
-    needs: [packages, kernel]
-    if: always() && (needs.packages.result == 'failure' || needs.kernel.result == 'failure')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Generate GitHub App Token
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-      # No checkout: the branch and any PR are addressed through the API, so a
-      # failed build costs one runner-minimum job rather than a full clone.
-      - name: Close the PR and delete the branch
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          BRANCH: ${{ inputs.branch }}
-          REPO: ${{ github.repository }}
-        run: |-
-          set -euo pipefail
-          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
-          if [ -n "$number" ]; then
-            gh pr close "$number" --comment "Build failed; closing this bump and deleting $BRANCH."
-          fi
-          gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH"
-          echo "deleted $BRANCH"
